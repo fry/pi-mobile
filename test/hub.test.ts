@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
+import { gunzipSync } from "node:zlib";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,6 +8,7 @@ import { after, test } from "node:test";
 import { MAX_RECORDING } from "pi-speech/phone-drafts";
 import { Hub, MAX_BODY } from "../src/hub.ts";
 import { HubLink, closeProcessHub, processHub } from "../src/link.ts";
+import { isGzip, open, seal, unb64u } from "../src/crypto.ts";
 import { type AgentInfo, PROTOCOL } from "../src/protocol.ts";
 import { DeviceStore, PushStore } from "../src/store.ts";
 import { freePort, Phone, until } from "./phone.ts";
@@ -62,7 +64,7 @@ test("pairing, encrypted rpc, routing to the linked pi, and streaming with repla
 		const h = await phone.rpc("hub");
 		assert.deepEqual(h.agents.map((a: AgentInfo) => a.agent), ["A"]);
 		assert.equal(h.protocol, PROTOCOL);
-		assert.deepEqual(h.features, ["voice", "voiceSession", "speak", "voices", "learn", "machines"]);
+		assert.deepEqual(h.features, ["voice", "voiceSession", "speak", "voices", "learn", "machines", "gzip", "focusCall", "leanSnapshot"]);
 		assert.deepEqual(await phone.rpc("agent", { agent: "A", m: "snapshot", p: { limit: 5 } }), { echoed: "snapshot" });
 		assert.deepEqual(calls.at(-1).p, { limit: 5, _device: { id: phone.d, name: "test phone" } });
 		await assert.rejects(phone.rpc("agent", { agent: "A", m: "fail" }), /boom/);
@@ -299,4 +301,97 @@ test("devices paired with the removed view-only role are locked out", async () =
 		["ok"],
 	);
 	assert.equal(store.get("old"), undefined);
+});
+
+test("a phone that asks (z: 1) gets large replies and stream batches gzipped before sealing; others get plain JSON", async () => {
+	const { hub, link } = await setup();
+	const big = { text: "pi ".repeat(5000) };
+	link.stop();
+	const port = hub.port;
+	const bigLink = new HubLink({ config: () => ({ port, enabled: false }), secret: SECRET, info: () => info("A"), onRequest: () => big });
+	bigLink.start();
+	await until(() => bigLink.linked);
+	try {
+		const phone = new Phone();
+		await phone.pair(hub.createPairing().links[0].url);
+		const ask = async (z: boolean) => {
+			const b = seal(phone.key, { t: Date.now(), m: "agent", p: { agent: "A", m: "snapshot", p: {} }, ...(z ? { z: 1 } : {}) });
+			const sealed = (await (await phone.raw(JSON.stringify({ d: phone.d, b }))).json()).b as string;
+			const raw = unb64u(sealed);
+			const nacl = (await import("tweetnacl")).default;
+			const plain = nacl.secretbox.open(raw.subarray(24), raw.subarray(0, 24), phone.key)!;
+			return { sealed, plain };
+		};
+		const plain = await ask(false);
+		assert.equal(isGzip(plain.plain), false, "no z: plain JSON, as older apps expect");
+		const zipped = await ask(true);
+		assert.equal(isGzip(zipped.plain), true);
+		assert.ok(zipped.sealed.length * 10 < plain.sealed.length, `${zipped.sealed.length} vs ${plain.sealed.length} bytes`);
+		assert.deepEqual(JSON.parse(gunzipSync(zipped.plain).toString()), { r: big });
+		assert.deepEqual(open<any>(phone.key, zipped.sealed)?.value, { r: big }, "the server-side open reads both kinds");
+		// Small replies stay plain even when asked.
+		const small = seal(phone.key, { t: Date.now(), m: "focus", p: { client: "x", agent: "A" }, z: 1 });
+		const sb = unb64u((await (await phone.raw(JSON.stringify({ d: phone.d, b: small }))).json()).b);
+		const nacl = (await import("tweetnacl")).default;
+		assert.equal(isGzip(nacl.secretbox.open(sb.subarray(24), sb.subarray(0, 24), phone.key)!), false);
+	} finally {
+		bigLink.stop();
+		hub.close();
+	}
+});
+
+test("an agent call that names the stream (focus) focuses that session before it runs", async () => {
+	const { hub, link } = await setup();
+	try {
+		const phone = new Phone();
+		await phone.pair(hub.createPairing().links[0].url);
+		const hello = await phone.stream(); // no focus yet: detailed events don't flow
+		// Another phone can't focus this phone's stream by naming it.
+		const other = new Phone();
+		await other.pair(hub.createPairing().links[0].url);
+		await other.rpc("agent", { agent: "A", m: "snapshot", p: {}, focus: hello.client });
+		link.send({ t: "ev", ev: { type: "notice", level: "info", text: "before", n: 1 } });
+		await new Promise((r) => setTimeout(r, 100));
+		assert.equal(phone.events.some((e) => e.text === "before"), false);
+		await phone.rpc("agent", { agent: "A", m: "snapshot", p: {}, focus: hello.client });
+		link.send({ t: "ev", ev: { type: "notice", level: "info", text: "after", n: 2 } });
+		await phone.waitFor((e) => e.text === "after");
+		phone.close();
+	} finally {
+		link.stop();
+		hub.close();
+	}
+});
+
+test("the app's files carry an ETag (304 while unchanged) and come gzipped to browsers that accept it", async () => {
+	const { hub, link } = await setup();
+	try {
+		const url = `http://127.0.0.1:${hub.port}/app.js`;
+		const get = (headers: Record<string, string>) =>
+			new Promise<{ status: number; headers: any; body: Buffer }>((resolve, reject) => {
+				const req = request(url, { headers }, (res) => {
+					const chunks: Buffer[] = [];
+					res.on("data", (c) => chunks.push(c));
+					res.on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks) }));
+				});
+				req.on("error", reject);
+				req.end();
+			});
+		const plain = await get({});
+		assert.equal(plain.status, 200);
+		assert.equal(plain.headers["content-encoding"], undefined);
+		const etag = plain.headers.etag as string;
+		assert.match(etag, /^"[\w-]{22}"$/);
+		const zipped = await get({ "accept-encoding": "gzip, deflate, br" });
+		assert.equal(zipped.headers["content-encoding"], "gzip");
+		assert.ok(zipped.body.length * 2 < plain.body.length);
+		assert.deepEqual(gunzipSync(zipped.body), plain.body);
+		const again = await get({ "if-none-match": etag, "accept-encoding": "gzip" });
+		assert.equal(again.status, 304);
+		assert.equal(again.body.length, 0);
+		assert.equal((await get({ "if-none-match": '"other"' })).status, 200);
+	} finally {
+		link.stop();
+		hub.close();
+	}
 });

@@ -55,6 +55,14 @@
 		if (!plain) throw new Error("could not decrypt (wrong key?)");
 		return JSON.parse(dec.decode(plain));
 	}
+	/** `open` for replies a computer may have gzipped (requests ask with `z: 1`): JSON never starts with 0x1f 0x8b. */
+	async function openAsync(key, sealed) {
+		const raw = unb64u(sealed);
+		const n = nacl.secretbox.nonceLength;
+		const plain = nacl.secretbox.open(raw.subarray(n), raw.subarray(0, n), key);
+		if (!plain) throw new Error("could not decrypt (wrong key?)");
+		return window.PiFleet.parsePlain(plain);
+	}
 
 	// ── state ──────────────────────────────────────────────────────────────────────
 	const S = {
@@ -75,11 +83,16 @@
 	};
 	const Unauthorized = window.PiFleet.Unauthorized;
 	const PROTOCOL = 1; // src/protocol.ts
+	/** Transcript items per page: a short first page opens a session fast over a slow connection. */
+	const FIRST_PAGE = 40;
+	const OLDER_PAGE = 80;
 
 	// Every machine this phone uses, each with its own key and connection (web/fleet.js).
 	const fleet = window.PiFleet.createFleet({
 		seal,
 		open,
+		openAsync,
+		compress: typeof DecompressionStream === "function",
 		unb64u,
 		fetch: (...a) => fetch(...a),
 		origin: location.origin,
@@ -91,7 +104,7 @@
 				if (k === "pi-mobile-machines") toNative({ type: "machines", machines: v || [] });
 			},
 		},
-		onHello: (id) => resync(id),
+		onHello: (id, ev) => resync(id, ev),
 		onEvent: (id, ev) => onMachineEvent(id, ev),
 		onState: (id) => machineStateChanged(id),
 		onRevoked: (id, reason) => machineRevoked(id, reason),
@@ -248,11 +261,17 @@
 		} else setHeader();
 	}
 
-	/** A machine said hello (first connect, or after a gap it couldn't replay): take its sessions fresh. */
-	async function resync(id) {
+	/**
+	 * A machine said hello. On the first connect, or after a gap it couldn't replay (`resync`), take its
+	 * sessions fresh. After a short drop the hub replays every missed event, so the transcript on screen
+	 * stays and only the focus is set again: no snapshot over a slow connection.
+	 */
+	async function resync(id, hello) {
+		const replayed = hello?.resync === false && S.view && !S.view.loading && S.view.agent === S.current && fleet.machineOf(S.current) === id;
 		try {
 			const hub = await fleet.rpc(id, "hub");
 			fleet.identify(id, hub.machine);
+			fleet.setFeatures(id, hub.features);
 			if (hub.protocol !== undefined && hub.protocol !== PROTOCOL) {
 				toast(`${hub.host} runs a different pi-mobile version; update it to use it here`, "warning");
 				return;
@@ -276,7 +295,12 @@
 			if (S.push.on && (!hub.pushOn || hub.pushKey !== S.push.key)) shareSubscription(id);
 			if (!S.agents.has(S.current)) S.current = pickAgent();
 			maybeOnboard();
-			if (!S.current || fleet.machineOf(S.current) === id || !S.view) await loadCurrent();
+			if (replayed && S.agents.has(S.current) && S.view?.agent === S.current) {
+				await fleet.focus(S.current);
+				setHeader();
+				updateTitle();
+				renderAttention();
+			} else if (!S.current || fleet.machineOf(S.current) === id || !S.view) await loadCurrent();
 			else {
 				setHeader();
 				updateTitle();
@@ -321,9 +345,9 @@
 		const view = newView(agent);
 		S.view = view;
 		try {
-			// Detailed events (token stream, tool output) flow only for the session on screen.
-			await fleet.focus(agent);
-			const snap = await call("snapshot", { limit: 120 }, agent);
+			// Detailed events (token stream, tool output) flow only for the session on screen. The first page
+			// is short and lean (thinking and long output come on tap); older pages load on request.
+			const snap = await fleet.snapshot(agent, { limit: FIRST_PAGE, lean: true });
 			if (S.view !== view) return;
 			view.n = snap.n || 0;
 			view.start = snap.start;
@@ -359,7 +383,7 @@
 		if (!view || view.start === 0) return;
 		$("olderBtn").disabled = true;
 		try {
-			const snap = await call("snapshot", { limit: 120, before: view.start });
+			const snap = await call("snapshot", { limit: OLDER_PAGE, before: view.start, lean: true });
 			if (S.view !== view) return;
 			const sc = $("scroller");
 			const fromBottom = sc.scrollHeight - sc.scrollTop;
@@ -546,9 +570,10 @@
 				}
 				break;
 			}
-			case "assistant":
+			case "assistant": {
 				node = el("div", "msg assistant");
-				for (const b of item.blocks) node.appendChild(renderBlock(b));
+				let j = 0; // the thinking block's index in its message, for fetching its text
+				for (const b of item.blocks) node.appendChild(renderBlock(b, item.id, b.t === "thinking" ? j++ : 0));
 				if (item.error && item.stop !== "aborted") {
 					const e = el("div", "err-line");
 					e.append(icon("alert", "md"), el("span", "", item.error));
@@ -559,6 +584,7 @@
 					node.appendChild(e);
 				}
 				break;
+			}
 			case "tool":
 				node = toolCard(item.id, item.name, "", "");
 				fillToolResult(node, item);
@@ -622,18 +648,38 @@
 		return node;
 	}
 
-	function renderBlock(b) {
+	function renderBlock(b, itemId, j) {
 		if (b.t === "text") return mdNode(b.text);
-		if (b.t === "thinking") return thinkingNode(b.text, false);
+		if (b.t === "thinking") return thinkingNode(b.text, false, !b.text && b.len ? { id: itemId, j, agent: S.current } : undefined);
 		return toolCard(b.id, b.name, b.title, b.args);
 	}
 
-	function thinkingNode(text, live) {
+	/** `lazy`: a lean snapshot left the text on the computer; it is fetched the first time the block opens. */
+	function thinkingNode(text, live, lazy) {
 		const d = el("details", "thinking");
 		const s = el("summary");
 		s.append(icon("sparkle", "sm"), el("span", "", live ? "Thinking" : "Thought"), icon("chev-right", "chev"));
 		d.appendChild(s);
 		if (text) d.appendChild(mdNode(text));
+		else if (lazy) {
+			let asked = false;
+			d.addEventListener("toggle", async () => {
+				if (!d.open || asked) return;
+				asked = true;
+				const wait = el("div", "loading");
+				wait.innerHTML = `<span class="spinner" aria-hidden="true"></span> Loading…`;
+				d.appendChild(wait);
+				try {
+					const r = await call("thinking", { id: lazy.id, j: lazy.j }, lazy.agent);
+					wait.replaceWith(mdNode(r.text || "(empty)"));
+				} catch (e) {
+					wait.remove();
+					asked = false;
+					d.open = false;
+					toast(e.message, "error");
+				}
+			});
+		}
 		return d;
 	}
 

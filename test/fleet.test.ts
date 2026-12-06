@@ -6,7 +6,8 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { open, seal, unb64u } from "../src/crypto.ts";
+import { open, seal, sealCompressed, unb64u } from "../src/crypto.ts";
+import nacl from "tweetnacl";
 import { Hub } from "../src/hub.ts";
 import { HubLink } from "../src/link.ts";
 import type { AgentInfo } from "../src/protocol.ts";
@@ -16,7 +17,7 @@ import { freePort, Phone, until } from "./phone.ts";
 // A browser script, not a module: importing runs it and it sets globalThis.PiFleet.
 const script = "../web/fleet.js";
 await import(script);
-const { createFleet } = (globalThis as any).PiFleet;
+const { createFleet, parsePlain } = (globalThis as any).PiFleet;
 
 const dirs: string[] = [];
 const cleanup: (() => void)[] = [];
@@ -227,4 +228,57 @@ test("adding the same computer again replaces it instead of listing it twice", a
 			["box-id", box.url],
 		],
 	);
+});
+
+test("parsePlain reads plain and gzipped reply bytes", async () => {
+	const key = new Uint8Array(32).fill(3);
+	const bytesOf = (sealed: string) => {
+		const raw = unb64u(sealed);
+		return nacl.secretbox.open(raw.subarray(24), raw.subarray(0, 24), key)!;
+	};
+	const big = { items: Array.from({ length: 200 }, (_, i) => ({ k: "text", text: `item ${i}` })) };
+	assert.deepEqual(await parsePlain(bytesOf(sealCompressed(key, big))), big);
+	assert.deepEqual(await parsePlain(bytesOf(seal(key, { a: "wörld" }))), { a: "wörld" });
+});
+
+test("with compress, a snapshot is one round trip (focus rides along) and stream events still arrive", async () => {
+	const laptop = await machine("laptop", "A");
+	const dev = await pairWith(laptop.hub);
+	const rpcs: string[] = [];
+	const counting: typeof fetch = (url, init) => {
+		if (String(url).endsWith("/api/rpc")) rpcs.push(String(url));
+		return fetch(url, init);
+	};
+	const events: any[] = [];
+	const fleet = createFleet({
+		seal,
+		open: (k: Uint8Array, s: string) => open<any>(k, s)!.value,
+		openAsync: async (k: Uint8Array, s: string) => {
+			const raw = unb64u(s);
+			return parsePlain(nacl.secretbox.open(raw.subarray(24), raw.subarray(0, 24), k)!);
+		},
+		compress: true,
+		unb64u,
+		fetch: counting,
+		origin: laptop.url,
+		storage: (() => {
+			const mem = new Map<string, unknown>([["pi-mobile-machines", [{ id: "m1", machine: "", name: "laptop", primary: true, ...dev, added: 0, lastSeen: 0 }]]]);
+			return { get: (k: string) => mem.get(k) ?? null, set: (k: string, v: unknown) => mem.set(k, v) };
+		})(),
+		onHello: async (id: string) => {
+			const hub = await fleet.rpc(id, "hub");
+			fleet.setFeatures(id, hub.features);
+			fleet.adopt(id, hub.agents.map((a: AgentInfo) => a.agent));
+		},
+		onEvent: (_id: string, ev: any) => events.push(ev),
+	});
+	cleanup.push(() => fleet.stop());
+	fleet.start();
+	await until(() => fleet.can("m1", "focusCall") && fleet.machineOf("A") === "m1");
+	rpcs.length = 0;
+	assert.deepEqual(await fleet.snapshot("A", { limit: 40, lean: true }), { from: "laptop", m: "snapshot" });
+	assert.equal(rpcs.length, 1, "focus and snapshot in one request");
+	// The focus took: detailed events for A reach this phone, in a (gzip-capable) stream.
+	laptop.link.send({ t: "ev", ev: { type: "notice", level: "info", text: "x".repeat(4000), n: 1 } });
+	await until(() => events.some((e) => e.type === "notice"));
 });

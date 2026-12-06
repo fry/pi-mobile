@@ -153,6 +153,61 @@ test("the phone sees the session and its transcript", async () => {
 	assert.equal(typeof snap.n, "number");
 });
 
+test("a lean snapshot leaves thinking and long output on the computer until asked; limit 0 has no items", async () => {
+	const branch = h.ctx.sessionManager.getBranch();
+	const long = Array.from({ length: 400 }, (_, i) => `line ${i}`).join("\n");
+	const added = [
+		{
+			type: "message",
+			id: "e3",
+			timestamp: "2026-10-09T10:00:02Z",
+			message: {
+				role: "assistant",
+				content: [
+					{ type: "thinking", thinking: "first thought" },
+					{ type: "text", text: "Running it." },
+					{ type: "thinking", thinking: "second thought" },
+					{ type: "toolCall", id: "c1", name: "bash", arguments: { command: "ls" } },
+				],
+				stopReason: "toolUse",
+				timestamp: 3,
+			},
+		},
+		{ type: "message", id: "e4", timestamp: "2026-10-09T10:00:03Z", message: { role: "toolResult", toolCallId: "c1", toolName: "bash", content: [{ type: "text", text: long }], timestamp: 4 } },
+		{
+			type: "message",
+			id: "e5",
+			timestamp: "2026-10-09T10:00:04Z",
+			message: { role: "toolResult", toolCallId: "c2", toolName: "edit", content: [{ type: "text", text: long }], details: { diff: "+a" }, timestamp: 5 },
+		},
+	];
+	branch.push(...added);
+	try {
+		const full = await call("snapshot");
+		assert.equal(full.items[2].blocks[0].text, "first thought", "without lean nothing changes (older apps, voice)");
+		const lean = await call("snapshot", { limit: 3, lean: true });
+		assert.deepEqual(lean.items.map((i: any) => i.id), ["e3", "c1", "c2"]);
+		assert.deepEqual(lean.items[0].blocks.map((b: any) => [b.t, b.text, b.len]), [
+			["thinking", "", 13],
+			["text", "Running it.", undefined],
+			["thinking", "", 14],
+			["tool", undefined, undefined],
+		]);
+		assert.ok(lean.items[1].output.length < 1600 && lean.items[1].truncated, "the tail of long output, with Show full output");
+		assert.ok(lean.items[1].output.endsWith("line 399"));
+		assert.equal(lean.items[2].output, "", "beside a diff the phone shows only the diff");
+		assert.equal(lean.items[2].diff, "+a");
+		assert.equal((await call("thinking", { id: "e3", j: 1 })).text, "second thought");
+		assert.equal((await call("thinking", { id: "nope", j: 0 })).text, "");
+		assert.equal((await call("toolOutput", { id: "c1" })).output, long);
+		const none = await call("snapshot", { limit: 0 });
+		assert.deepEqual(none.items, []);
+		assert.equal(none.total, 5);
+	} finally {
+		branch.splice(branch.length - added.length, added.length);
+	}
+});
+
 test("prompts from the phone reach pi, steering or queueing while it works", async () => {
 	await call("send", { text: "add tests" });
 	assert.deepEqual(h.sent.at(-1), { content: "add tests", options: { expandPromptTemplates: true } });

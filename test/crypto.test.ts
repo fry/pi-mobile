@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
-import { open, randomKey, ReplayGuard, seal, sealWithNonce, unb64u } from "../src/crypto.ts";
+import { COMPRESS_MIN, isGzip, open, randomKey, ReplayGuard, seal, sealCompressed, sealWithNonce, unb64u } from "../src/crypto.ts";
+import nacl from "tweetnacl";
 import { render, VECTORS_PATH, vectors } from "./vectors.ts";
 
 test("sealWithNonce round-trips and the committed native vectors match regeneration", () => {
@@ -40,4 +41,21 @@ test("replay guard rejects reused nonces and stale timestamps", () => {
 	assert.equal(g.accept("b", now - 2000, now), false, "too old");
 	assert.equal(g.accept("c", now + 2000, now), false, "from the future");
 	assert.equal(g.accept("d", "x", now), false, "no timestamp");
+});
+
+test("sealCompressed gzips large values only, and open reads both kinds", () => {
+	const key = randomKey();
+	const plainOf = (sealed: string) => {
+		const raw = unb64u(sealed);
+		return nacl.secretbox.open(raw.subarray(24), raw.subarray(0, 24), key)!;
+	};
+	const small = { a: 1 };
+	assert.equal(isGzip(plainOf(sealCompressed(key, small))), false);
+	assert.deepEqual(open(key, sealCompressed(key, small))?.value, small);
+	const large = { text: "x".repeat(COMPRESS_MIN * 4), items: [1, 2, 3] };
+	const sealed = sealCompressed(key, large);
+	assert.equal(isGzip(plainOf(sealed)), true);
+	assert.ok(sealed.length < seal(key, large).length / 10);
+	assert.deepEqual(open(key, sealed)?.value, large);
+	assert.equal(isGzip(new TextEncoder().encode(JSON.stringify("\u001f\u008b"))), false, "JSON text never starts with the magic bytes");
 });

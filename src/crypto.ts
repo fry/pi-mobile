@@ -2,6 +2,7 @@
 // The transport (plain LAN HTTP, a tunnel, a relay) never sees plaintext or a reusable credential.
 
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { gunzipSync, gzipSync } from "node:zlib";
 import nacl from "tweetnacl";
 
 export const KEY_BYTES = nacl.secretbox.keyLength;
@@ -28,11 +29,34 @@ export function seal(key: Uint8Array, value: unknown): string {
 
 /** `seal` with a caller-chosen nonce. Only for deterministic test vectors: never reuse a nonce in real traffic. */
 export function sealWithNonce(key: Uint8Array, nonce: Uint8Array, value: unknown): string {
-	const box = nacl.secretbox(new TextEncoder().encode(JSON.stringify(value)), nonce, key);
+	return sealBytes(key, nonce, new TextEncoder().encode(JSON.stringify(value)));
+}
+
+/** Replies smaller than this stay plain JSON: gzip saves nothing on them. */
+export const COMPRESS_MIN = 1024;
+
+/**
+ * `seal`, but a value whose JSON is at least `min` bytes is gzipped before it is sealed. Only for clients
+ * that asked for it (`z: 1`): `open` here and in web/app.js recognise the gzip magic bytes, which JSON
+ * text never starts with. Sealed bytes are random, so the transport can't compress them later.
+ */
+export function sealCompressed(key: Uint8Array, value: unknown, min = COMPRESS_MIN): string {
+	const json = new TextEncoder().encode(JSON.stringify(value));
+	const nonce = nacl.randomBytes(nacl.secretbox.nonceLength);
+	return sealBytes(key, nonce, json.length < min ? json : gzipSync(json));
+}
+
+function sealBytes(key: Uint8Array, nonce: Uint8Array, plain: Uint8Array): string {
+	const box = nacl.secretbox(plain, nonce, key);
 	const out = new Uint8Array(nonce.length + box.length);
 	out.set(nonce);
 	out.set(box, nonce.length);
 	return b64u(out);
+}
+
+/** gzip's magic bytes: never the first bytes of JSON text. */
+export function isGzip(bytes: Uint8Array): boolean {
+	return bytes.length > 2 && bytes[0] === 0x1f && bytes[1] === 0x8b;
 }
 
 /** Returns the decrypted value and its nonce (for replay checks), or undefined when forged or garbled. */
@@ -43,7 +67,8 @@ export function open<T = unknown>(key: Uint8Array, sealed: string): { value: T; 
 		if (raw.length <= n + nacl.secretbox.overheadLength) return undefined;
 		const plain = nacl.secretbox.open(raw.subarray(n), raw.subarray(0, n), key);
 		if (!plain) return undefined;
-		return { value: JSON.parse(new TextDecoder().decode(plain)) as T, nonce: b64u(raw.subarray(0, n)) };
+		const text = new TextDecoder().decode(isGzip(plain) ? gunzipSync(plain) : plain);
+		return { value: JSON.parse(text) as T, nonce: b64u(raw.subarray(0, n)) };
 	} catch {
 		return undefined;
 	}

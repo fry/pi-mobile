@@ -11,7 +11,7 @@
 	class Unauthorized extends Error {}
 
 	/**
-	 * deps: { seal(key, value), open(key, sealed), unb64u, fetch, storage: { get, set }, origin,
+	 * deps: { seal(key, value), open(key, sealed), openAsync?(key, sealed), compress?, unb64u, fetch, storage: { get, set }, origin,
 	 *         onHello(id, ev), onEvent(id, ev), onState(id), onRevoked(id, reason) }
 	 * Machine entries: { id, machine, name, origin, d, k, primary?, added, lastSeen }. `id` is this phone's
 	 * own handle and never changes; `machine` is the computer's id (from its hub). The primary machine
@@ -23,6 +23,11 @@
 		const actionKeys = new Map(); // agent+method+params -> { k, at }: idempotency keys of actions with an unknown outcome
 		let machines = load();
 		let running = false;
+		// With `compress` (the page can gunzip), every request asks for gzipped replies (`z: 1`); `openAsync`
+		// opens both kinds. A hub that doesn't know `z` ignores it and answers plain JSON.
+		const z = deps.compress && deps.openAsync ? { z: 1 } : {};
+		const openX = (key, sealed) => (deps.openAsync || deps.open)(key, sealed);
+		const features = new Map(); // machine id -> Set of the hub's `features`
 
 		function load() {
 			const list = deps.storage.get(MACHINES_KEY);
@@ -71,7 +76,7 @@
 			const res = await deps.fetch(`${originOf(mc)}/api/rpc`, {
 				method: "POST",
 				headers: { "content-type": "application/json" },
-				body: JSON.stringify({ d: mc.d, b: deps.seal(key, { t: Date.now(), m, p }) }),
+				body: JSON.stringify({ d: mc.d, b: deps.seal(key, { t: Date.now(), m, p, ...z }) }),
 			});
 			if (res.status === 401) {
 				revoked(id, "This phone was removed from that computer");
@@ -79,7 +84,7 @@
 			}
 			const body = await res.json();
 			if (!body.b) throw new Error(body.error || `HTTP ${res.status}`);
-			const out = deps.open(key, body.b);
+			const out = await openX(key, body.b);
 			if (out.e !== undefined) throw Object.assign(new Error(out.e), { answered: true });
 			return out.r;
 		}
@@ -90,11 +95,11 @@
 			const res = await deps.fetch(`${entry.origin}/api/rpc`, {
 				method: "POST",
 				headers: { "content-type": "application/json" },
-				body: JSON.stringify({ d: entry.d, b: deps.seal(key, { t: Date.now(), m, p }) }),
+				body: JSON.stringify({ d: entry.d, b: deps.seal(key, { t: Date.now(), m, p, ...z }) }),
 			});
 			const body = await res.json();
 			if (!body.b) throw new Error(body.error || `HTTP ${res.status}`);
-			const out = deps.open(key, body.b);
+			const out = await openX(key, body.b);
 			if (out.e !== undefined) throw new Error(out.e);
 			return out.r;
 		}
@@ -133,6 +138,30 @@
 			return [...agentMachine].filter(([, mid]) => mid === id).map(([a]) => a);
 		}
 
+		/** What a machine's hub said it can do (`hub` → `features`). */
+		function setFeatures(id, list) {
+			features.set(id, new Set(Array.isArray(list) ? list : []));
+		}
+		const can = (id, f) => !!features.get(id)?.has(f);
+
+		/**
+		 * Focuses `agent` and takes its snapshot. A hub with `focusCall` does both in one round trip (it
+		 * focuses before the session takes the snapshot, so no detailed event is lost); others in two.
+		 */
+		async function snapshot(agent, p) {
+			const id = agentMachine.get(agent);
+			const c = id && conn(id);
+			if (!c?.clientId || !can(id, "focusCall")) {
+				await focus(agent);
+				return call(agent, "snapshot", p);
+			}
+			if (c.state === "offline") throw new Error(`${byId(id)?.name || "That computer"} is offline`);
+			c.focus = agent;
+			const others = focus(agent); // only the other machines still need a call: this one's focus is set
+			const [snap] = await Promise.all([rpc(id, "agent", { agent, m: "snapshot", p: p || {}, focus: c.clientId }), others]);
+			return snap;
+		}
+
 		/** Detailed events (token stream, tool output) flow only for the session on screen. */
 		async function focus(agent) {
 			const target = agentMachine.get(agent);
@@ -155,7 +184,7 @@
 				const ctrl = new AbortController();
 				c.abort = ctrl;
 				try {
-					const b = deps.seal(key, { t: Date.now(), hub: c.hubId, since: c.seq, focus: c.focus || undefined });
+					const b = deps.seal(key, { t: Date.now(), hub: c.hubId, since: c.seq, focus: c.focus || undefined, ...z });
 					const res = await deps.fetch(`${originOf(mc)}/api/stream?d=${encodeURIComponent(mc.d)}&b=${b}`, { signal: ctrl.signal, cache: "no-store" });
 					if (res.status === 401) return revoked(id, "This phone was removed from that computer");
 					if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
@@ -177,7 +206,7 @@
 								.filter((l) => l.startsWith("data: "))
 								.map((l) => l.slice(6))
 								.join("");
-							if (data) await batch(id, deps.open(key, data));
+							if (data) await batch(id, await openX(key, data));
 							i = buf.indexOf("\n\n");
 						}
 					}
@@ -314,6 +343,9 @@
 			adopt,
 			agentsOf,
 			focus,
+			snapshot,
+			setFeatures,
+			can,
 			add,
 			remove,
 			identify,
@@ -350,6 +382,18 @@
 		return m ? { url, id: m[1], key: m[2] } : null;
 	}
 
-	const api = { createFleet, Unauthorized, pairingLink };
+	/**
+	 * Decrypted reply bytes as a value. A computer gzips large replies for clients that ask (`z: 1`);
+	 * JSON text never starts with gzip's magic bytes (0x1f 0x8b), so the bytes say which kind they are.
+	 */
+	async function parsePlain(bytes) {
+		const text =
+			bytes[0] === 0x1f && bytes[1] === 0x8b
+				? await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"))).text()
+				: new TextDecoder().decode(bytes);
+		return JSON.parse(text);
+	}
+
+	const api = { createFleet, Unauthorized, pairingLink, parsePlain };
 	globalThis.PiFleet = api;
 })();

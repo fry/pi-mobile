@@ -16,8 +16,10 @@ import {
 	clip,
 	contentText,
 	findImage,
+	findThinking,
 	findToolOutput,
 	type Item,
+	leanItem,
 	messageToItem,
 	type Prompt,
 	type Status,
@@ -389,8 +391,13 @@ export class Bridge {
 
 	private async dispatch(m: string, p: any, device: { id: string; name: string } | undefined): Promise<unknown> {
 		switch (m) {
-			case "snapshot":
-				return this.snapshot(Number(p.limit) || 120, p.before === undefined ? undefined : Number(p.before));
+			case "snapshot": {
+				// `limit: 0` (voice mode: only info and prompts) means no items, not the default.
+				const limit = p.limit === undefined ? 120 : Math.max(0, Number(p.limit) || 0);
+				return this.snapshot(limit, p.before === undefined ? undefined : Number(p.before), p.lean === true);
+			}
+			case "thinking":
+				return { text: findThinking(this.ctx.sessionManager.getBranch(), String(p.id), Number(p.j) || 0) ?? "" };
 			case "toolOutput":
 				return { output: findToolOutput(this.ctx.sessionManager.getBranch(), String(p.id)) ?? "" };
 			case "image": {
@@ -508,15 +515,17 @@ export class Bridge {
 		return last.split("\n").filter(Boolean).pop() ?? "";
 	}
 
-	snapshot(limit: number, before?: number) {
+	/** `lean`: thinking text and long tool output stay on the computer until the phone asks (`thinking`, `toolOutput`). */
+	snapshot(limit: number, before?: number, lean = false) {
 		const items = branchToItems(this.ctx.sessionManager.getBranch());
 		const end = before === undefined ? items.length : Math.max(0, Math.min(before, items.length));
 		const start = Math.max(0, end - limit);
 		const streaming = this.streamKey && this.partial ? messageToItem(this.partial, this.streamKey) : undefined;
+		const page = items.slice(start, end);
 		return {
 			n: eventCounter(false),
 			info: this.info(),
-			items: items.slice(start, end),
+			items: lean ? page.map(leanItem) : page,
 			start,
 			total: items.length,
 			streaming,

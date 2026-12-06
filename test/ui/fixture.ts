@@ -8,6 +8,7 @@
 // Composer dictation longer than a chunk becomes a draft through the real drafting engine with a
 // scripted recogniser and models (set `window.PiDraftDebug = { minMs: 1500, maxMs: 2500 }` in the
 // page for short chunks). `lose` makes the computer lose every open draft (as when pi restarts).
+// `drop` ends every phone's event stream, as a network drop does (the phone reconnects and catches up).
 // Several machines: `box` starts a second computer (port + 1) and offers it to paired phones, as
 // `/remote add` does; `box off` / `box on` take it away and bring it back.
 
@@ -17,7 +18,7 @@ import { basename, join } from "node:path";
 import { createInterface } from "node:readline";
 import { Hub } from "../../src/hub.ts";
 import { HubLink } from "../../src/link.ts";
-import type { AgentInfo, Item } from "../../src/protocol.ts";
+import { type AgentInfo, type Item, leanItem } from "../../src/protocol.ts";
 import { DeviceStore, OfferStore, PushStore } from "../../src/store.ts";
 import { personaList } from "pi-speech/personas";
 import { DRAFT_SYSTEM, RECONCILE_SYSTEM } from "pi-speech/drafting";
@@ -200,7 +201,18 @@ function link(f: Fake, cfg: typeof config | typeof boxConfig, secret: string): v
 		secret,
 		info: () => f.info,
 		onRequest: (m, p) => {
-			if (m === "snapshot") return { n: f.n, info: f.info, items: f.items, start: 0, total: f.items.length, tools: [], prompts: prompts.get(f.info.agent) ?? [] };
+			if (m === "snapshot") {
+				// Pages and lean items like the real bridge, so the app's lazy thinking and paging are exercised.
+				const end = p?.before === undefined ? f.items.length : Number(p.before);
+				const start = Math.max(0, end - (p?.limit === undefined ? 120 : Number(p.limit)));
+				const page = f.items.slice(start, end);
+				return { n: f.n, info: f.info, items: p?.lean ? page.map(leanItem) : page, start, total: f.items.length, tools: [], prompts: prompts.get(f.info.agent) ?? [] };
+			}
+			if (m === "thinking") {
+				const item = f.items.find((i) => i.id === p?.id);
+				const blocks = item?.k === "assistant" ? item.blocks.filter((b) => b.t === "thinking") : [];
+				return { text: blocks[Number(p?.j) || 0]?.text ?? "" };
+			}
 			if (m === "models")
 				return {
 					current: f.info.model,
@@ -374,9 +386,11 @@ createInterface({ input: process.stdin }).on("line", async (line) => {
 	if (cmd === "box off") boxOff();
 	if (cmd === "box on") await boxOn();
 	if (cmd === "pair") console.log(hub.createPairing().links.map((l) => l.url).join("\n"));
+	// A network drop: every phone stream ends; the phone reconnects and the hub replays what it missed.
+	if (cmd === "drop") for (const c of (hub as any).clients) c.res.destroy();
 });
 
 const links = hub.createPairing().links;
 console.log(`pi-mobile UI fixture on port ${port}. Pair:`);
 for (const l of links) console.log(`  ${l.label}: ${l.url}`);
-console.log("stdin: work | ask | pick | done | quiet | lose | pair | box | box again | box off | box on");
+console.log("stdin: work | ask | pick | done | quiet | lose | drop | pair | box | box again | box off | box on");

@@ -33,7 +33,8 @@ export interface AgentInfo {
 
 export type Block =
 	| { t: "text"; text: string }
-	| { t: "thinking"; text: string }
+	/** `len`: in a lean snapshot the text stays on the computer (`text` is empty) until the phone asks for it. */
+	| { t: "thinking"; text: string; len?: number }
 	| { t: "tool"; id: string; name: string; title: string; args: string };
 
 export type Item =
@@ -202,6 +203,33 @@ export function branchToItems(entries: readonly AnyEntry[]): Item[] {
 		}
 	}
 	return items;
+}
+
+/** Tool output a lean snapshot keeps; the rest comes with "Show full output" (`toolOutput`). */
+export const LEAN_OUTPUT_LIMIT = 1500;
+
+/**
+ * The item as a lean snapshot sends it: no thinking text (fetched when opened), the tail of long tool
+ * output, and no output beside a diff (the phone shows only the diff). Live events stay complete.
+ */
+export function leanItem(item: Item): Item {
+	if (item.k === "assistant") {
+		if (!item.blocks.some((b) => b.t === "thinking")) return item;
+		return { ...item, blocks: item.blocks.map((b) => (b.t === "thinking" ? { t: "thinking", text: "", len: b.text.length } : b)) };
+	}
+	if (item.k === "tool") {
+		if (item.diff) return { ...item, output: "" };
+		const out = clip(item.output, LEAN_OUTPUT_LIMIT);
+		return out.truncated ? { ...item, output: out.text, truncated: true } : item;
+	}
+	return item;
+}
+
+/** The `j`th thinking block of the assistant message in entry `id` on the branch. */
+export function findThinking(entries: readonly AnyEntry[], id: string, j: number): string | undefined {
+	const e = entries.find((x) => x?.id === id && x.type === "message");
+	const content = e?.message?.role === "assistant" && Array.isArray(e.message.content) ? e.message.content : [];
+	return content.filter((c: any) => c?.type === "thinking" && c.thinking)[j]?.thinking;
 }
 
 /**

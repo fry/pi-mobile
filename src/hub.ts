@@ -10,10 +10,11 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { createRequire } from "node:module";
 import { extname, join, normalize } from "node:path";
 import type { Duplex } from "node:stream";
-import { timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { gzipSync } from "node:zlib";
 import { Channel } from "./channel.ts";
-import { b64u, open, randomId, randomKey, ReplayGuard, seal, unb64u } from "./crypto.ts";
+import { b64u, open, randomId, randomKey, ReplayGuard, seal, sealCompressed, unb64u } from "./crypto.ts";
 import { type Endpoint, LOOPBACK_LABEL, type ServeResult } from "./expose.ts";
 import { type AgentEvent, type AgentInfo, type HubEvent, PROTOCOL } from "./protocol.ts";
 import { type Config, type Device, DeviceStore, type MachineIdentity, machineIdentity, type Offer, OfferStore, PushStore, type Role } from "./store.ts";
@@ -46,6 +47,20 @@ export function snapshotWeb(dir = WEB_DIR, extra: Record<string, string> = { "/n
 	walk(dir, "/");
 	for (const [path, file] of Object.entries(extra)) files.set(path, readFileSync(file));
 	return files;
+}
+
+/** ETag and gzipped copy of each served file, computed once per snapshot. */
+const variants = new WeakMap<WebSnapshot, Map<string, { etag: string; gz?: Buffer }>>();
+function staticVariant(web: WebSnapshot, file: string, body: Buffer): { etag: string; gz?: Buffer } {
+	let m = variants.get(web);
+	if (!m) variants.set(web, (m = new Map()));
+	let v = m.get(file);
+	if (!v) {
+		const gz = body.length >= 1024 && /\.(js|css|html|svg|json)$/.test(file) ? gzipSync(body) : undefined;
+		v = { etag: `"${createHash("sha256").update(body).digest("base64url").slice(0, 22)}"`, gz: gz && gz.length < body.length ? gz : undefined };
+		m.set(file, v);
+	}
+	return v;
 }
 
 /** Taken when this module loads: the app that matches the hub code in this process. */
@@ -89,6 +104,8 @@ interface StreamClient {
 	res: ServerResponse;
 	queue: unknown[];
 	flush?: NodeJS.Timeout;
+	/** The phone asked for gzipped batches (`z: 1`): large ones are compressed before they are sealed. */
+	z?: boolean;
 }
 
 interface Pairing {
@@ -457,7 +474,8 @@ export class Hub {
 		if (!c.queue.length) return;
 		const batch = c.queue;
 		c.queue = [];
-		c.res.write(`data: ${seal(unb64u(c.device.key), batch)}\n\n`);
+		const key = unb64u(c.device.key);
+		c.res.write(`data: ${c.z ? sealCompressed(key, batch) : seal(key, batch)}\n\n`);
 	}
 
 	private ping(): void {
@@ -506,22 +524,34 @@ export class Hub {
 		if (url.pathname === "/api/pair" && req.method === "POST") return this.pair(req, res);
 		if (url.pathname === "/api/rpc" && req.method === "POST") return this.rpc(req, res);
 		if (url.pathname === "/api/stream" && req.method === "GET") return this.stream(url, req, res);
-		if (req.method === "GET" || req.method === "HEAD") return this.serveStatic(url.pathname, res);
+		if (req.method === "GET" || req.method === "HEAD") return this.serveStatic(url.pathname, req, res);
 		send(res, 404, { error: "not found" });
 	}
 
-	private serveStatic(path: string, res: ServerResponse): void {
+	private serveStatic(path: string, req: IncomingMessage, res: ServerResponse): void {
 		const file = path === "/" ? "/index.html" : normalize(path).replace(/\\/g, "/");
-		const body = (this.opts.web ?? moduleSnapshot)?.get(file);
-		if (!body) return send(res, 404, { error: "not found" });
-		res.writeHead(200, {
+		const web = this.opts.web ?? moduleSnapshot;
+		const body = web?.get(file);
+		if (!web || !body) return send(res, 404, { error: "not found" });
+		// `no-cache` with an ETag: the phone checks each start and gets a 304 (no body) while the app is unchanged.
+		const { etag, gz } = staticVariant(web, file, body);
+		const headers: Record<string, string> = {
 			"content-type": MIME[extname(file)] ?? "application/octet-stream",
 			"cache-control": "no-cache",
+			etag,
+			vary: "accept-encoding",
 			"content-security-policy":
 				// media-src blob: lets voice mode keep a silent media session (headset button) alive.
 				`default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; connect-src ${this.connectSources()}; frame-ancestors 'none'`,
-		});
-		res.end(body);
+		};
+		if (String(req.headers["if-none-match"] ?? "").split(/\s*,\s*/).includes(etag)) {
+			res.writeHead(304, headers);
+			return void res.end();
+		}
+		const zipped = gz && /\bgzip\b/.test(String(req.headers["accept-encoding"] ?? ""));
+		if (zipped) headers["content-encoding"] = "gzip";
+		res.writeHead(200, headers);
+		res.end(req.method === "HEAD" ? undefined : zipped ? gz : body);
 	}
 
 	/** The app talks to this machine and to your other machines (Tailscale HTTPS, or HTTPS addresses you set). */
@@ -570,9 +600,11 @@ export class Hub {
 		const auth = this.authenticate(body?.d, body?.b);
 		if (!auth) return send(res, 401, { error: "unauthorized" });
 		const key = unb64u(auth.device.key);
+		// `z: 1`: the phone can open gzipped replies (snapshots are the large ones).
+		const sealReply = auth.value.z === 1 ? sealCompressed : seal;
 		try {
 			const result = await this.deviceCall(auth.device, String(auth.value.m), auth.value.p ?? {});
-			send(res, 200, { b: seal(key, { r: result ?? null }) });
+			send(res, 200, { b: sealReply(key, { r: result ?? null }) });
 		} catch (e: any) {
 			send(res, 200, { b: seal(key, { e: String(e?.message ?? e) }) });
 		}
@@ -587,7 +619,9 @@ export class Hub {
 					machine: this.machine,
 					protocol: PROTOCOL,
 					// What this hub can do, so a native app can refuse an incompatible hub with a clear message.
-					features: ["voice", "voiceSession", "speak", "voices", "learn", "machines"],
+					// `gzip`: replies and stream batches are compressed for clients that send `z: 1`.
+				// `focusCall`: an `agent` call may carry `focus` (the stream's client id) to focus that session first.
+				features: ["voice", "voiceSession", "speak", "voices", "learn", "machines", "gzip", "focusCall", "leanSnapshot"],
 					seq: this.seq,
 					agents: [...this.agents.values()].map((a) => a.info),
 					device: publicDevice(device),
@@ -651,6 +685,10 @@ export class Hub {
 			case "agent": {
 				const conn = this.agents.get(String(p.agent));
 				if (!conn) throw new Error("that pi session is no longer connected");
+				// Focus and snapshot in one round trip: the focus applies before the session takes its snapshot,
+				// so every detailed event after the snapshot reaches the phone.
+				if (typeof p.focus === "string" && p.focus)
+					for (const c of this.clients) if (c.id === p.focus && c.device.id === device.id) c.focus = String(p.agent);
 				const method = String(p.m);
 				// `k`: the phone's idempotency key for an action; the session runs each key once (issue #1).
 				const k = actionKey(p.k);
@@ -672,8 +710,8 @@ export class Hub {
 		});
 		res.flushHeaders();
 		req.socket.setNoDelay(true);
-		const { hub, since, focus } = auth.value as { hub?: string; since?: number; focus?: string };
-		const client: StreamClient = { id: randomId(), focus, device: auth.device, res, queue: [], offered: new Set() };
+		const { hub, since, focus, z } = auth.value as { hub?: string; since?: number; focus?: string; z?: number };
+		const client: StreamClient = { id: randomId(), focus, device: auth.device, res, queue: [], offered: new Set(), z: z === 1 };
 		const first = this.ring[0]?.seq ?? this.seq + 1;
 		const canReplay = hub === this.id && typeof since === "number" && since >= first - 1 && since <= this.seq;
 		client.queue.push({ type: "hello", hubId: this.id, seq: this.seq, resync: !canReplay, client: client.id });
