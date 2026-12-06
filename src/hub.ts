@@ -13,6 +13,7 @@ import type { Duplex } from "node:stream";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
+import { codeOnDisk, LOADED_CODE } from "./build.ts";
 import { Channel } from "./channel.ts";
 import { b64u, open, randomId, randomKey, ReplayGuard, seal, sealCompressed, unb64u } from "./crypto.ts";
 import { type Endpoint, LOOPBACK_LABEL, type ServeResult } from "./expose.ts";
@@ -140,6 +141,9 @@ export interface HubOptions {
 	onRestart?: () => void;
 	/** Called once the hub has been without linked agents for `idleMs`. */
 	onIdle?: () => void;
+	/** The pi-mobile code this hub runs, and the code on disk now (build.ts; tests set both). */
+	code?: string;
+	codeOnDisk?: () => string;
 	/** Tests: how long a replaced session may take to link again (default REPLACE_GRACE_MS). */
 	replaceGraceMs?: number;
 	idleMs?: number;
@@ -180,6 +184,8 @@ export class Hub {
 	private idleTimer?: NodeJS.Timeout;
 	/** Sessions being replaced: `gone` is published only if the terminal doesn't link again in time. */
 	private replaced = new Map<string, NodeJS.Timeout>();
+	/** A pi with newer pi-mobile code linked: this hub is closing so that pi can host it. */
+	private handingOver = false;
 	private closed = false;
 	private lastPresence = 0;
 	private readonly opts: HubOptions;
@@ -326,8 +332,9 @@ export class Hub {
 				if (prev && prev.ch !== ch) prev.ch.close();
 				this.agents.set(agentId, { ch, info: msg.info });
 				clearTimeout(this.idleTimer);
-				ch.send({ t: "welcome", hubId: this.id, pid: process.pid, endpoints: this.endpoints(), clients: this.clientSummary() });
+				ch.send({ t: "welcome", hubId: this.id, pid: process.pid, endpoints: this.endpoints(), clients: this.clientSummary(), code: this.opts.code ?? LOADED_CODE });
 				this.publish(agentId, { type: "info", info: msg.info });
+				if (typeof msg.code === "string") this.maybeHandOver(msg.code);
 			} else if (msg.t === "replacing" && agentId) {
 				const conn = this.agents.get(agentId);
 				if (conn?.ch === ch) conn.replacing = true;
@@ -362,6 +369,19 @@ export class Hub {
 			timer.unref();
 			this.replaced.set(id, timer);
 		};
+	}
+
+	/**
+	 * A pi that runs the code now on disk linked, and this hub runs older code (pi loads extensions once,
+	 * so `pi update` or a checkout leaves it behind): close, so that pi hosts the hub. Pi processes with old
+	 * code wait before they host (link.ts), and phones reconnect to the new hub by themselves.
+	 */
+	private maybeHandOver(agentCode: string): void {
+		const mine = this.opts.code ?? LOADED_CODE;
+		if (this.handingOver || agentCode === mine) return;
+		if (agentCode !== (this.opts.codeOnDisk ?? codeOnDisk)()) return;
+		this.handingOver = true;
+		setTimeout(() => this.opts.onRestart?.(), 100);
 	}
 
 	private armIdle(): void {

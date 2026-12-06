@@ -434,3 +434,84 @@ test("a session replaced in the same terminal (/new, /resume) keeps its phones: 
 		hub.close();
 	}
 });
+
+test("a pi with the code now on disk takes the hub over from a hub with older code; old code waits before it hosts", async () => {
+	const port = await freePort();
+	let restarts = 0;
+	const hub = new Hub({
+		config: { port, enabled: false },
+		secret: SECRET,
+		devices: new DeviceStore(tmp()),
+		code: "old",
+		codeOnDisk: () => "new",
+		onRestart: () => {
+			restarts++;
+			hub.close();
+		},
+	});
+	await hub.listen();
+	const link = (code: string, old = false) => {
+		const l = new HubLink({ config: () => ({ port, enabled: false }), secret: SECRET, info: () => info(code), onRequest: () => ({}), code, runsOldCode: () => old });
+		l.start();
+		return l;
+	};
+	const same = link("old", true);
+	const other = link("other");
+	await until(() => same.linked && other.linked);
+	await new Promise((r) => setTimeout(r, 300));
+	assert.equal(restarts, 0, "the same code, or code that isn't on disk, doesn't take over");
+	const fresh = link("new");
+	try {
+		await until(() => restarts === 1);
+		// The new pi hosts the next hub; the old one waited and links to it.
+		await until(() => fresh.linked && same.linked, 8000);
+		assert.equal(processHub()?.port, port);
+		assert.equal(fresh.state.kind === "linked" && fresh.state.hubPid, process.pid);
+	} finally {
+		for (const l of [same, other, fresh]) l.stop();
+		closeProcessHub();
+	}
+});
+
+test("with no hub, a pi with current code hosts at once; one with old code only after it waited", async () => {
+	const port = await freePort();
+	const start = (old: boolean) => {
+		const l = new HubLink({ config: () => ({ port, enabled: false }), secret: SECRET, info: () => info(old ? "O" : "N"), onRequest: () => ({}), runsOldCode: () => old });
+		l.start();
+		return l;
+	};
+	const old = start(true);
+	try {
+		await new Promise((r) => setTimeout(r, 300));
+		assert.equal(old.linked, false, "old code sits out the first tries");
+		assert.equal(processHub(), undefined);
+		await until(() => old.linked, 6000);
+	} finally {
+		old.stop();
+		closeProcessHub();
+	}
+	const fresh = start(false);
+	try {
+		await until(() => fresh.linked, 300);
+	} finally {
+		fresh.stop();
+		closeProcessHub();
+	}
+});
+
+test("a pi with current code takes the hub from a hub that predates handover (no code in its welcome)", async () => {
+	const port = await freePort();
+	let restarted = false;
+	const old = new Hub({ config: { port, enabled: false }, secret: SECRET, devices: new DeviceStore(tmp()), code: "", onRestart: () => ((restarted = true), old.close()) });
+	await old.listen();
+	const l = new HubLink({ config: () => ({ port, enabled: false }), secret: SECRET, info: () => info("N"), onRequest: () => ({}), runsOldCode: () => false });
+	l.start();
+	try {
+		await until(() => restarted && !!processHub() && l.linked, 5000);
+		assert.notEqual(processHub(), old, "this pi hosts the next hub");
+		assert.equal(processHub()!.port, port);
+	} finally {
+		l.stop();
+		closeProcessHub();
+	}
+});

@@ -1,6 +1,7 @@
 // Keeps one pi process linked to the machine's hub, hosting the hub itself whenever nobody else does.
 
 import { request } from "node:http";
+import { LOADED_CODE, runsOldCode } from "./build.ts";
 import { Channel } from "./channel.ts";
 import { Hub, LINK_PROTOCOL } from "./hub.ts";
 import { type Endpoint, ensureServe } from "./expose.ts";
@@ -60,12 +61,21 @@ export interface LinkOptions {
 	onRequest: (m: string, p: any) => unknown;
 	onMessage?: (msg: any) => void;
 	onState?: (s: LinkState) => void;
+	/** Tests: the code this process runs, and whether the files on disk are newer (build.ts). */
+	code?: string;
+	runsOldCode?: () => boolean;
 }
+
+/** Refused connects a pi with old code sits out before it hosts the hub, so a current pi wins the election. */
+const OLD_CODE_DEFERS = 3;
+/** How long a pi tries to bind the port of an old hub it asked to restart. */
+const TAKEOVER_MS = 3000;
 
 export class HubLink {
 	private ch?: Channel;
 	private stopped = false;
 	private attempt = 0;
+	private deferred = 0;
 	private retry?: NodeJS.Timeout;
 	state: LinkState = { kind: "connecting" };
 	private readonly opts: LinkOptions;
@@ -98,6 +108,27 @@ export class HubLink {
 		if (this.linked) this.ch?.send(msg);
 	}
 
+	private tookOver = false;
+
+	/**
+	 * Asks a hub with old code to restart, then binds its port as soon as it is free: the old pi processes
+	 * retry after 200 ms or more, so this pi hosts the next hub. Once per link.
+	 */
+	private async takeOver(): Promise<void> {
+		if (this.tookOver) return;
+		this.tookOver = true;
+		await this.request("restart").catch(() => {});
+		const end = Date.now() + TAKEOVER_MS;
+		while (!this.stopped && Date.now() < end) {
+			try {
+				if (await hostHub(this.opts.config(), this.opts.secret)) return;
+			} catch {
+				return;
+			}
+			await new Promise((r) => setTimeout(r, 20));
+		}
+	}
+
 	request<T = any>(m: string, p?: unknown): Promise<T> {
 		if (!this.ch?.isOpen) return Promise.reject(new Error("not connected to the pi-mobile hub"));
 		return this.ch.request<T>(m, p, 15_000);
@@ -127,6 +158,11 @@ export class HubLink {
 		} catch (e: any) {
 			if (this.stopped) return;
 			if (e?.code === "ECONNREFUSED" || e?.code === "ECONNRESET") {
+				// Old code: give a pi with the current code the chance to host first; host anyway if none does.
+				if (this.deferred < OLD_CODE_DEFERS && (this.opts.runsOldCode ?? runsOldCode)()) {
+					this.deferred++;
+					return this.schedule();
+				}
 				try {
 					if (await hostHub(config, secret)) {
 						this.attempt = 0;
@@ -148,7 +184,10 @@ export class HubLink {
 		ch.onMessage = (msg) => {
 			if (msg.t === "welcome") {
 				this.attempt = 0;
+				this.deferred = 0;
 				this.setState({ kind: "linked", hubPid: msg.pid, endpoints: msg.endpoints, clients: msg.clients });
+				// A hub from before code-aware handover can't hand itself over: take it.
+				if (!msg.code && !(this.opts.runsOldCode ?? runsOldCode)()) void this.takeOver();
 			} else if (msg.t === "rejected") {
 				this.setState({ kind: "error", message: msg.reason });
 			} else if (this.state.kind === "linked" && msg.t === "clients") {
@@ -165,7 +204,7 @@ export class HubLink {
 			this.setState({ kind: "connecting" });
 			this.schedule();
 		};
-		ch.send({ t: "hello", protocol: PROTOCOL, info: this.opts.info() });
+		ch.send({ t: "hello", protocol: PROTOCOL, info: this.opts.info(), code: this.opts.code ?? LOADED_CODE });
 	}
 }
 

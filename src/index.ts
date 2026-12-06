@@ -11,6 +11,9 @@
 //   /remote settings   exposure, HTTPS address, port (the hub restarts by itself)
 //   /remote add <host> add a machine you can ssh to; your phone approves it (also `pi-mobile add`)
 //   /remote remove <m> remove a machine from your phone's list
+//   /remote restart    restart the hub; a pi with the newest pi-mobile code hosts it
+//
+// A pi started after pi-mobile changed on disk takes the hub over from an older one by itself (build.ts).
 
 import { readFileSync, unwatchFile, watchFile } from "node:fs";
 import { homedir } from "node:os";
@@ -44,6 +47,7 @@ const SUBCOMMANDS = [
 	{ value: "settings", label: "settings", description: "Exposure, HTTPS address, port, iPhone push" },
 	{ value: "add", label: "add", description: "Add a machine you can ssh to (your phone approves it)" },
 	{ value: "remove", label: "remove", description: "Remove a machine from your phone's list" },
+	{ value: "restart", label: "restart", description: "Restart the hub (the newest pi hosts it; phones reconnect)" },
 ];
 /** Session state as a glyph and a theme colour; the glyph alone still reads without colour. */
 const STATUS_ICON: Record<string, [string, "warning" | "accent" | "dim"]> = {
@@ -231,6 +235,8 @@ export default function piMobile(pi: ExtensionAPI): void {
 					return devices(c);
 				case "settings":
 					return settings(c);
+				case "restart":
+					return restartHub(c);
 				// The phone's /new, Resume and Fork (bridge.ts `session`): only a command handler may switch sessions.
 				case "new":
 					return replaceSession(c, () => c.newSession());
@@ -243,10 +249,17 @@ export default function piMobile(pi: ExtensionAPI): void {
 					if (!arg) return c.ui.notify("Usage: /remote fork <entry id>", "info");
 					return replaceSession(c, () => c.fork(arg));
 				default:
-					return c.ui.notify("Usage: /remote [pair | off | devices | settings | add <ssh-host> | remove <machine>]", "info");
+					return c.ui.notify("Usage: /remote [pair | off | devices | settings | restart | add <ssh-host> | remove <machine>]", "info");
 			}
 		},
 	});
+
+	/** Closes the hub wherever it runs; a pi with the current pi-mobile code hosts the next one (link.ts). */
+	async function restartHub(c: ExtensionCommandContext): Promise<void> {
+		if (!bridge?.isLinked) return c.ui.notify("Not connected to the hub. Run /remote first.", "info");
+		await bridge.hubRequest("restart").catch(() => {});
+		c.ui.notify("Restarting the hub. Phones reconnect by themselves.", "info");
+	}
 
 	/** Waits for pi to settle, then switches; `c` is stale after a switch, so it is used only when cancelled. */
 	async function replaceSession(c: ExtensionCommandContext, run: () => Promise<{ cancelled: boolean }>): Promise<void> {
