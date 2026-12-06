@@ -405,7 +405,15 @@
 		const agent = ev.agent;
 		window.PiVoice?.onEvent(ev);
 		if (ev.type === "info") {
+			const before = S.agents.get(agent);
 			S.agents.set(agent, ev.info);
+			// The terminal switched to another session (/new, /resume, /fork): show that one.
+			if (agent === S.current && S.view && before?.sessionId && ev.info.sessionId && before.sessionId !== ev.info.sessionId) {
+				loadCurrent();
+				updateTitle();
+				renderAttention();
+				return;
+			}
 			// A session this phone asked herdr to start has arrived: open it.
 			if (S.spawning && ev.info.spawn === S.spawning) {
 				S.spawning = null;

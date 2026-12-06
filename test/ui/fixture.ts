@@ -9,6 +9,7 @@
 // scripted recogniser and models (set `window.PiDraftDebug = { minMs: 1500, maxMs: 2500 }` in the
 // page for short chunks). `lose` makes the computer lose every open draft (as when pi restarts).
 // `drop` ends every phone's event stream, as a network drop does (the phone reconnects and catches up).
+// `new` switches the api terminal to a new, empty session, as /new does.
 // Several machines: `box` starts a second computer (port + 1) and offers it to paired phones, as
 // `/remote add` does; `box off` / `box on` take it away and bring it back.
 
@@ -388,9 +389,15 @@ createInterface({ input: process.stdin }).on("line", async (line) => {
 	if (cmd === "pair") console.log(hub.createPairing().links.map((l) => l.url).join("\n"));
 	// A network drop: every phone stream ends; the phone reconnects and the hub replays what it missed.
 	if (cmd === "drop") for (const c of (hub as any).clients) c.res.destroy();
+	// `/new` in the api terminal: the same terminal (agent) now shows an empty session.
+	if (cmd === "new") {
+		api.items = [];
+		api.info = { ...api.info, sessionId: `s1-${Date.now()}`, task: undefined, last: undefined, status: "idle" };
+		emit(api, { type: "info", info: api.info });
+	}
 });
 
 const links = hub.createPairing().links;
 console.log(`pi-mobile UI fixture on port ${port}. Pair:`);
 for (const l of links) console.log(`  ${l.label}: ${l.url}`);
-console.log("stdin: work | ask | pick | done | quiet | lose | drop | pair | box | box again | box off | box on");
+console.log("stdin: work | ask | pick | done | quiet | lose | drop | new | pair | box | box again | box off | box on");

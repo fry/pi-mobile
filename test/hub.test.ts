@@ -395,3 +395,42 @@ test("the app's files carry an ETag (304 while unchanged) and come gzipped to br
 		hub.close();
 	}
 });
+
+test("a session replaced in the same terminal (/new, /resume) keeps its phones: no gone unless it doesn't come back", async () => {
+	const port = await freePort();
+	const hub = new Hub({ config: { port, enabled: false }, secret: SECRET, devices: new DeviceStore(tmp()), replaceGraceMs: 400 });
+	await hub.listen();
+	const linkAs = (sessionId: string) => {
+		const l = new HubLink({ config: () => ({ port, enabled: false }), secret: SECRET, info: () => ({ ...info("A"), sessionId }), onRequest: () => ({}) });
+		l.start();
+		return l;
+	};
+	let link = linkAs("s1");
+	await until(() => link.linked);
+	const phone = new Phone();
+	try {
+		await phone.pair(hub.createPairing().links[0].url);
+		await phone.stream(undefined, "A");
+		// /new: the old session says it is being replaced, then its link closes and the next one links.
+		link.stop({ t: "replacing" });
+		await new Promise((r) => setTimeout(r, 100));
+		link = linkAs("s2");
+		const next = await phone.waitFor((e) => e.type === "info" && e.info.sessionId === "s2");
+		await new Promise((r) => setTimeout(r, 600));
+		assert.equal(phone.events.some((e) => e.type === "gone"), false, "the phone stays on the terminal");
+		assert.equal(next.agent, "A");
+		// Replaced but nothing links again: gone after the grace period.
+		link.stop({ t: "replacing" });
+		await phone.waitFor((e) => e.type === "gone", 2000);
+		// A plain close (quit, crash) is gone at once.
+		link = linkAs("s3");
+		await phone.waitFor((e) => e.type === "info" && e.info.sessionId === "s3");
+		phone.events.length = 0;
+		link.stop();
+		await phone.waitFor((e) => e.type === "gone", 150);
+	} finally {
+		phone.close();
+		link.stop();
+		hub.close();
+	}
+});

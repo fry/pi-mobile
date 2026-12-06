@@ -99,6 +99,12 @@ export class Channel {
 		this.shutdown();
 	}
 
+	/** Like `close`, but what was sent before still reaches the other side (`close` may drop it). */
+	end(): void {
+		this.socket.end();
+		this.shutdown();
+	}
+
 	private shutdown(): void {
 		if (this.closed) return;
 		this.closed = true;

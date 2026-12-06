@@ -130,13 +130,17 @@ export class Bridge {
 		this.link.start();
 	}
 
-	stop(): void {
+	/**
+	 * `replacing`: pi is switching this terminal to another session (/new, /resume, /fork, /reload). The
+	 * hub then waits for the next session's link instead of telling phones that this one is gone.
+	 */
+	stop(replacing = false): void {
 		const g = globalThis as G;
 		if (g[BRIDGE_KEY] === this) g[BRIDGE_KEY] = undefined;
 		clearTimeout(this.streamTimer);
 		clearTimeout(this.infoTimer);
 		for (const t of this.tools.values()) clearTimeout(t.timer);
-		this.link.stop();
+		this.link.stop(replacing ? { t: "replacing" } : undefined);
 	}
 
 	setContext(ctx: ExtensionContext): void {

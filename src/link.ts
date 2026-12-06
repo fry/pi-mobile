@@ -83,10 +83,14 @@ export class HubLink {
 		void this.connect();
 	}
 
-	stop(): void {
+	/** `last`: a final message for the hub, delivered before the link closes. */
+	stop(last?: unknown): void {
 		this.stopped = true;
 		clearTimeout(this.retry);
-		this.ch?.close();
+		if (last !== undefined && this.linked && this.ch?.isOpen) {
+			this.ch.send(last);
+			this.ch.end();
+		} else this.ch?.close();
 		this.ch = undefined;
 	}
 

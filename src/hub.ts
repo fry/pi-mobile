@@ -92,7 +92,12 @@ const MIME: Record<string, string> = {
 interface AgentConn {
 	ch: Channel;
 	info: AgentInfo;
+	/** The session said it is being replaced in the same terminal (/new, /resume, /fork, /reload). */
+	replacing?: boolean;
 }
+
+/** How long a replaced session's terminal may take to link its next session before phones hear `gone`. */
+export const REPLACE_GRACE_MS = 10_000;
 
 interface StreamClient {
 	id: string;
@@ -135,6 +140,8 @@ export interface HubOptions {
 	onRestart?: () => void;
 	/** Called once the hub has been without linked agents for `idleMs`. */
 	onIdle?: () => void;
+	/** Tests: how long a replaced session may take to link again (default REPLACE_GRACE_MS). */
+	replaceGraceMs?: number;
 	idleMs?: number;
 	/** Finds or sets up an HTTPS address in front of the hub (Tailscale Serve); off when absent. */
 	serve?: (port: number) => Promise<ServeResult>;
@@ -171,6 +178,8 @@ export class Hub {
 	private serveAt = 0;
 	private heartbeat?: NodeJS.Timeout;
 	private idleTimer?: NodeJS.Timeout;
+	/** Sessions being replaced: `gone` is published only if the terminal doesn't link again in time. */
+	private replaced = new Map<string, NodeJS.Timeout>();
 	private closed = false;
 	private lastPresence = 0;
 	private readonly opts: HubOptions;
@@ -275,6 +284,8 @@ export class Hub {
 		clearInterval(this.heartbeat);
 		clearInterval(this.offerTimer);
 		clearTimeout(this.idleTimer);
+		for (const t of this.replaced.values()) clearTimeout(t);
+		this.replaced.clear();
 		this.apns?.close();
 		for (const c of this.clients) c.res.end();
 		this.clients.clear();
@@ -309,12 +320,17 @@ export class Hub {
 					return;
 				}
 				agentId = msg.info.agent as string;
+				clearTimeout(this.replaced.get(agentId));
+				this.replaced.delete(agentId);
 				const prev = this.agents.get(agentId);
 				if (prev && prev.ch !== ch) prev.ch.close();
 				this.agents.set(agentId, { ch, info: msg.info });
 				clearTimeout(this.idleTimer);
 				ch.send({ t: "welcome", hubId: this.id, pid: process.pid, endpoints: this.endpoints(), clients: this.clientSummary() });
 				this.publish(agentId, { type: "info", info: msg.info });
+			} else if (msg.t === "replacing" && agentId) {
+				const conn = this.agents.get(agentId);
+				if (conn?.ch === ch) conn.replacing = true;
 			} else if (msg.t === "presence") {
 				this.lastPresence = Date.now();
 			} else if (msg.t === "attention" && agentId) {
@@ -328,10 +344,23 @@ export class Hub {
 		};
 		ch.onRequest = (m, p) => this.agentRequest(m, p);
 		ch.onClose = () => {
-			if (!agentId || this.agents.get(agentId)?.ch !== ch) return;
+			const conn = agentId ? this.agents.get(agentId) : undefined;
+			if (!agentId || conn?.ch !== ch) return;
 			this.agents.delete(agentId);
-			this.publish(agentId, { type: "gone" });
-			this.armIdle();
+			if (!conn.replacing) {
+				this.publish(agentId, { type: "gone" });
+				return this.armIdle();
+			}
+			// The next session in this terminal links under the same agent id; phones stay on it.
+			const id = agentId;
+			const timer = setTimeout(() => {
+				this.replaced.delete(id);
+				if (this.agents.has(id) || this.closed) return;
+				this.publish(id, { type: "gone" });
+				this.armIdle();
+			}, this.opts.replaceGraceMs ?? REPLACE_GRACE_MS);
+			timer.unref();
+			this.replaced.set(id, timer);
 		};
 	}
 

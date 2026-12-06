@@ -139,8 +139,8 @@ export default function piMobile(pi: ExtensionAPI): void {
 		return b;
 	};
 
-	const stop = () => {
-		bridge?.stop();
+	const stop = (replacing = false) => {
+		bridge?.stop(replacing);
 		bridge = undefined;
 		footer(undefined);
 	};
@@ -171,7 +171,8 @@ export default function piMobile(pi: ExtensionAPI): void {
 		}
 	});
 	pi.on("session_shutdown", async (e) => {
-		stop();
+		// /new, /resume, /fork and /reload start the next session in this same terminal right away.
+		stop(e.reason !== "quit");
 		// Drafts dictated from the phone: their timers and in-flight updates end with the session.
 		voice.drafts.dispose();
 		offInput?.();

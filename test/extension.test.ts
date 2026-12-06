@@ -400,3 +400,15 @@ test("terminal notifications are mirrored to the phone", async () => {
 	const n = await phone.waitFor((e) => e.type === "notice");
 	assert.deepEqual([n.text, n.level], ["Build finished", "warning"]);
 });
+
+test("/new in the terminal: the phone stays on this terminal and sees the next session", async () => {
+	phone.events = [];
+	await h.fire("session_shutdown", { reason: "new" });
+	await new Promise((r) => setTimeout(r, 100));
+	await h.fire("session_start", { reason: "new" });
+	await until(() => h.statuses.at(-1)?.startsWith("/remote") === true && h.statuses.at(-1) !== "/remote connecting");
+	await phone.waitFor((e) => e.type === "info" && e.agent === agent);
+	await new Promise((r) => setTimeout(r, 300));
+	assert.equal(phone.events.some((e) => e.type === "gone"), false);
+	assert.equal((await phone.rpc("hub")).agents[0].agent, agent, "same terminal, same agent id");
+});
