@@ -1,7 +1,7 @@
 // Drives the extension through a fake pi host and a test phone speaking the real protocol.
 
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -18,6 +18,7 @@ type Handler = (event: any, ctx: any) => Promise<any> | any;
 function host() {
 	const handlers = new Map<string, Handler[]>();
 	const sent: any[] = [];
+	const commands = new Map<string, any>();
 	const statuses: (string | undefined)[] = [];
 	const notes: string[] = [];
 	const localDialogs: { title: string; resolve: (v: any) => void; aborted: boolean }[] = [];
@@ -75,7 +76,7 @@ function host() {
 		on: (name: string, fn: Handler) => handlers.set(name, [...(handlers.get(name) ?? []), fn]),
 		registerFlag: () => {},
 		getFlag: (n: string) => n === "remote",
-		registerCommand: () => {},
+		registerCommand: (name: string, opts: any) => commands.set(name, opts),
 		registerShortcut: () => {},
 		getSessionName: () => undefined,
 		getThinkingLevel: () => thinking,
@@ -92,7 +93,7 @@ function host() {
 		for (const fn of handlers.get(name) ?? []) results.push(await fn({ type: name, ...event }, ctx));
 		return results;
 	};
-	return { fire, ctx, sent, statuses, notes, localDialogs, thinking: () => thinking, setIdle: (v: boolean) => (idle = v) };
+	return { fire, ctx, sent, commands, statuses, notes, localDialogs, thinking: () => thinking, setIdle: (v: boolean) => (idle = v) };
 }
 
 let h: ReturnType<typeof host>;
@@ -411,4 +412,76 @@ test("/new in the terminal: the phone stays on this terminal and sees the next s
 	await new Promise((r) => setTimeout(r, 300));
 	assert.equal(phone.events.some((e) => e.type === "gone"), false);
 	assert.equal((await phone.rpc("hub")).agents[0].agent, agent, "same terminal, same agent id");
+});
+
+test("session commands from the phone: /new runs through /remote, busy asks first, built-ins and commands never reach the model", async () => {
+	const last = () => h.sent.at(-1);
+	// Idle: /new (typed or from the menu) runs /remote new.
+	assert.deepEqual(await call("send", { text: "/new" }), { ok: true, delivered: "command" });
+	assert.deepEqual(last(), { content: "/remote new", options: { expandPromptTemplates: true } });
+	await assert.rejects(call("send", { text: "/tree" }), /runs only in the terminal/);
+	// Text that only starts with a slash is still a message.
+	await call("send", { text: "/usr/bin is missing" });
+	assert.equal(last().content, "/usr/bin is missing");
+	h.setIdle(false);
+	try {
+		await assert.rejects(call("send", { text: "/new" }), /pi is working/);
+		// A known command waits for idle instead of being steered in as text.
+		assert.deepEqual(await call("send", { text: "/review src" }), { ok: true, delivered: "queuedCommand" });
+		assert.notEqual(last().content, "/review src");
+		assert.deepEqual(await call("session", { action: "new" }), { busy: true });
+		const before = h.sent.length;
+		assert.deepEqual(await call("session", { action: "new", abort: true }), { ok: true, queued: true });
+		assert.deepEqual(h.sent[before], { abort: true }, "the run is stopped first");
+		await new Promise((r) => setTimeout(r, 400));
+		assert.equal(h.sent.length, before + 1, "nothing runs while pi is still busy");
+	} finally {
+		h.setIdle(true);
+	}
+	const queued = () => h.sent.filter((x) => x.content === "/review src" || x.content === "/remote new").map((x) => x.content);
+	await until(() => queued().length === 3);
+	assert.deepEqual(queued(), ["/remote new", "/review src", "/remote new"], "oldest first, each as a command, once pi is idle");
+	assert.ok(h.sent.filter((x) => x.content === "/review src").every((x) => x.options.expandPromptTemplates && !x.options.deliverAs));
+	// Fork: only from a user message of this branch.
+	assert.deepEqual(await call("forkPoints"), [{ id: "e1", text: "fix the bug", ts: Date.parse("2026-10-09T10:00:00Z") }]);
+	await call("session", { action: "fork", entryId: "e1" });
+	assert.deepEqual(last(), { content: "/remote fork e1", options: { expandPromptTemplates: true } });
+	await assert.rejects(call("session", { action: "fork", entryId: "e2" }), /not in this session/);
+	await assert.rejects(call("session", { action: "resume", id: "nope" }), /no longer on this computer/);
+});
+
+test("resume from the phone lists this project's sessions by id and opens one by its file", async () => {
+	const folder = join(dir, "sessions", "--work-project--");
+	mkdirSync(folder, { recursive: true });
+	const file = join(folder, "2026-10-09T09-00-00-000Z_old-session.jsonl");
+	const lines = [
+		{ type: "session", version: 3, id: "old-session", timestamp: "2026-10-09T09:00:00.000Z", cwd: "/work/project" },
+		{ type: "message", id: "a1", parentId: null, timestamp: "2026-10-09T09:00:01.000Z", message: { role: "user", content: "write the release notes", timestamp: 1 } },
+		{ type: "message", id: "a2", parentId: "a1", timestamp: "2026-10-09T09:00:02.000Z", message: { role: "assistant", content: [{ type: "text", text: "ok" }], timestamp: 2 } },
+	];
+	writeFileSync(file, lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
+	const list = await call("sessions");
+	const hit = list.find((x: any) => x.id === "old-session");
+	assert.ok(hit, JSON.stringify(list));
+	assert.equal(hit.first, "write the release notes");
+	assert.equal("path" in hit, false, "the phone never sees file paths");
+	await call("session", { action: "resume", id: "old-session" });
+	assert.deepEqual(h.sent.at(-1), { content: `/remote resume ${file}`, options: { expandPromptTemplates: true } });
+});
+
+test("/remote new | resume | fork wait for pi to settle, then switch", async () => {
+	const calls: string[] = [];
+	const cctx: any = {
+		...h.ctx,
+		waitForIdle: async () => calls.push("idle"),
+		newSession: async () => (calls.push("new"), { cancelled: false }),
+		switchSession: async (p: string) => (calls.push(`switch ${p}`), { cancelled: false }),
+		fork: async (id: string) => (calls.push(`fork ${id}`), { cancelled: true }),
+	};
+	const remote = h.commands.get("remote");
+	await remote.handler("new", cctx);
+	await remote.handler("resume /tmp/a b.jsonl", cctx);
+	await remote.handler("fork e1", cctx);
+	assert.deepEqual(calls, ["idle", "new", "idle", "switch /tmp/a b.jsonl", "idle", "fork e1"]);
+	assert.match(h.notes.at(-1)!, /cancelled the session switch/);
 });

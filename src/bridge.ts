@@ -2,12 +2,23 @@
 // serves snapshots, executes remote commands, and lets a phone answer extension dialogs.
 
 import { basename } from "node:path";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { type ExtensionAPI, type ExtensionContext, SessionManager } from "@earendil-works/pi-coding-agent";
 import { randomId } from "./crypto.ts";
 import { actionKey, Once } from "./once.ts";
 
 /** Phone requests that change the session: run at most once per idempotency key. */
-const ACTIONS = new Set(["send", "answer", "abort", "setModel", "setThinking", "compact", "spawn"]);
+const ACTIONS = new Set(["send", "answer", "abort", "setModel", "setThinking", "compact", "spawn", "session"]);
+
+/**
+ * pi's own commands (docs/slash-commands.md). They run only from the terminal editor: sent as a message
+ * they would reach the model as text. The phone gets `/new` (and the session menu) instead, the rest an error.
+ */
+const BUILTIN_COMMANDS = new Set([
+	"settings", "model", "thinking", "scoped-models", "login", "logout", "llama", "new", "resume", "name", "session", "tree",
+	"fork", "clone", "import", "copy", "export", "share", "bug", "trust", "mcp", "reload", "hotkeys", "changelog", "quit",
+]);
+/** How long a command from the phone may wait for pi to finish its run. */
+const COMMAND_WAIT_MS = 5 * 60_000;
 import { HubLink, type LinkState } from "./link.ts";
 import {
 	type AgentEvent,
@@ -140,6 +151,8 @@ export class Bridge {
 		clearTimeout(this.streamTimer);
 		clearTimeout(this.infoTimer);
 		for (const t of this.tools.values()) clearTimeout(t.timer);
+		clearInterval(this.waitTimer);
+		this.waiting = [];
 		this.link.stop(replacing ? { t: "replacing" } : undefined);
 	}
 
@@ -393,6 +406,27 @@ export class Bridge {
 
 	private readonly once = new Once();
 
+	/** Commands from the phone waiting for pi to be idle: a command can't be steered into a run. */
+	private waiting: { text: string; until: number }[] = [];
+	private waitTimer?: NodeJS.Timeout;
+
+	/** Runs `text` as a command (extension, template, skill) once pi is idle, oldest first. */
+	private runWhenIdle(text: string): void {
+		this.waiting.push({ text, until: Date.now() + COMMAND_WAIT_MS });
+		if (this.waitTimer) return;
+		this.waitTimer = setInterval(() => {
+			const now = Date.now();
+			for (const w of this.waiting.filter((x) => x.until < now)) this.emit({ type: "notice", level: "warning", text: `Dropped ${w.text.split(/\s/)[0]}: pi was still working` });
+			this.waiting = this.waiting.filter((x) => x.until >= now);
+			if (this.waiting.length && this.ctx.isIdle()) this.pi.sendUserMessage(this.waiting.shift()!.text, { expandPromptTemplates: true });
+			if (!this.waiting.length) {
+				clearInterval(this.waitTimer);
+				this.waitTimer = undefined;
+			}
+		}, 300);
+		this.waitTimer.unref();
+	}
+
 	private async dispatch(m: string, p: any, device: { id: string; name: string } | undefined): Promise<unknown> {
 		switch (m) {
 			case "snapshot": {
@@ -412,6 +446,12 @@ export class Bridge {
 			}
 			case "send":
 				return this.send(p, device?.name ?? "remote");
+			case "session":
+				return this.session(p);
+			case "sessions":
+				return this.sessions();
+			case "forkPoints":
+				return this.forkPoints();
 			case "abort":
 				this.ctx.abort();
 				return { ok: true };
@@ -538,7 +578,67 @@ export class Bridge {
 		};
 	}
 
-	private send(p: any, from: string): { ok: true; delivered: "prompt" | "steer" | "followUp" | "command" } {
+	/**
+	 * Replaces the session in this terminal, as /new, /resume and /fork do there: through `/remote new |
+	 * resume | fork`, since only a command handler may switch sessions. While pi works the phone first hears
+	 * `busy`; with `abort` the run stops and the switch follows once pi is idle.
+	 */
+	private async session(p: any): Promise<{ ok: true; queued?: boolean } | { busy: true }> {
+		let cmd: string;
+		if (p.action === "new") cmd = "/remote new";
+		else if (p.action === "resume") {
+			// Only a session of this project, by id: the phone never names a file.
+			const hit = (await this.listSessions()).find((s) => s.id === String(p.id ?? ""));
+			if (!hit) throw new Error("that session is no longer on this computer");
+			cmd = `/remote resume ${hit.path}`;
+		} else if (p.action === "fork") {
+			const id = String(p.entryId ?? "");
+			if (!this.forkPoints().some((f) => f.id === id)) throw new Error("that message is not in this session");
+			cmd = `/remote fork ${id}`;
+		} else throw new Error("unknown session action");
+		if (this.ctx.isIdle()) {
+			this.pi.sendUserMessage(cmd, { expandPromptTemplates: true });
+			return { ok: true };
+		}
+		if (p.abort !== true) return { busy: true };
+		this.ctx.abort();
+		this.runWhenIdle(cmd);
+		return { ok: true, queued: true };
+	}
+
+	private listSessions() {
+		return SessionManager.list(this.ctx.cwd, safe(() => this.ctx.sessionManager.getSessionDir()));
+	}
+
+	/** This project's sessions, newest first, for the phone's Resume list. */
+	private async sessions() {
+		const current = safe(() => this.ctx.sessionManager.getSessionFile());
+		const list = await this.listSessions();
+		return list
+			.sort((a, b) => +b.modified - +a.modified)
+			.slice(0, 50)
+			.map((s) => ({
+				id: s.id,
+				name: s.name,
+				first: (s.firstMessage ?? "").split("\n")[0].slice(0, 200),
+				modified: +s.modified,
+				count: s.messageCount,
+				current: s.path === current,
+			}));
+	}
+
+	/** The user messages on this branch, newest first: where /fork can start a new session. */
+	private forkPoints(): { id: string; text: string; ts: number }[] {
+		const out: { id: string; text: string; ts: number }[] = [];
+		for (const e of this.ctx.sessionManager.getBranch() as any[]) {
+			if (e?.type !== "message" || e.message?.role !== "user") continue;
+			const text = contentText(e.message.content).trim();
+			if (text) out.push({ id: e.id, text: text.split("\n")[0].slice(0, 200), ts: Date.parse(e.timestamp) || 0 });
+		}
+		return out.reverse();
+	}
+
+	private send(p: any, from: string): { ok: true; delivered: "prompt" | "steer" | "followUp" | "command" | "queuedCommand" } {
 		const text = typeof p.text === "string" ? p.text : "";
 		const images = Array.isArray(p.images)
 			? p.images
@@ -550,6 +650,19 @@ export class Bridge {
 		if (compact && !images.length) {
 			this.ctx.compact(compact[1] ? { customInstructions: compact[1] } : undefined);
 			return { ok: true, delivered: "command" };
+		}
+		const slash = images.length ? null : /^\/(\S+)/.exec(text.trim());
+		if (slash && BUILTIN_COMMANDS.has(slash[1])) {
+			if (slash[1] !== "new") throw new Error(`/${slash[1]} runs only in the terminal`);
+			if (!this.ctx.isIdle()) throw new Error("pi is working: stop it first, then send /new");
+			this.pi.sendUserMessage("/remote new", { expandPromptTemplates: true });
+			return { ok: true, delivered: "command" };
+		}
+		// A command pi knows can't be steered into a run (it would reach the model as text): it waits for idle.
+		const known = slash && this.pi.getCommands().some((c: any) => c.name === slash[1]);
+		if (known && !this.ctx.isIdle()) {
+			this.runWhenIdle(text.trim());
+			return { ok: true, delivered: "queuedCommand" };
 		}
 		const content = images.length ? [{ type: "text" as const, text }, ...images] : text;
 		const snippet = text.trim().split("\n")[0].slice(0, 60) || `${images.length} image(s)`;

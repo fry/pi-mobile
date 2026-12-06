@@ -322,6 +322,7 @@ details.thinking > summary::-webkit-details-marker { display: none; }
 details.thinking > summary .chev { width: 14px; height: 14px; transition: transform .2s var(--ease); }
 details.thinking[open] > summary .chev { transform: rotate(90deg); }
 details.thinking .md { margin-top: 6px; padding-left: 12px; border-left: 2px solid var(--border-strong); color: var(--text-2); }
+.note.loading { display: flex; align-items: center; gap: 8px; }
 details.thinking .loading { display: flex; align-items: center; gap: 8px; margin-top: 6px; padding-left: 12px; }
 /* The one moving thing while pi works: the work bar's sparkle twists and breathes in violet.
    The transcript says the same in words ("Running", "Thinking") and colour, without motion. */

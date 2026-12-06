@@ -231,11 +231,29 @@ export default function piMobile(pi: ExtensionAPI): void {
 					return devices(c);
 				case "settings":
 					return settings(c);
+				// The phone's /new, Resume and Fork (bridge.ts `session`): only a command handler may switch sessions.
+				case "new":
+					return replaceSession(c, () => c.newSession());
+				case "resume": {
+					const path = args.trim().slice(sub.length).trim();
+					if (!path) return c.ui.notify("Usage: /remote resume <session file>", "info");
+					return replaceSession(c, () => c.switchSession(path));
+				}
+				case "fork":
+					if (!arg) return c.ui.notify("Usage: /remote fork <entry id>", "info");
+					return replaceSession(c, () => c.fork(arg));
 				default:
 					return c.ui.notify("Usage: /remote [pair | off | devices | settings | add <ssh-host> | remove <machine>]", "info");
 			}
 		},
 	});
+
+	/** Waits for pi to settle, then switches; `c` is stale after a switch, so it is used only when cancelled. */
+	async function replaceSession(c: ExtensionCommandContext, run: () => Promise<{ cancelled: boolean }>): Promise<void> {
+		await c.waitForIdle();
+		const r = await run();
+		if (r.cancelled) c.ui.notify("Another extension cancelled the session switch", "warning");
+	}
 
 	/** The machine commands live in a dependency-free script that also runs as `npx pi-mobile` on a fresh box. */
 	const machines = (): Promise<any> => import(new URL("../bin/pi-mobile.mjs", import.meta.url).href);

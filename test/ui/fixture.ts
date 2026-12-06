@@ -209,6 +209,21 @@ function link(f: Fake, cfg: typeof config | typeof boxConfig, secret: string): v
 				const page = f.items.slice(start, end);
 				return { n: f.n, info: f.info, items: p?.lean ? page.map(leanItem) : page, start, total: f.items.length, tools: [], prompts: prompts.get(f.info.agent) ?? [] };
 			}
+			// Session commands (/new, /resume, /fork): busy while working unless the phone says stop first.
+			if (m === "session") {
+				if (f.info.status === "working" && !p?.abort) return { busy: true };
+				f.items = p?.action === "resume" ? f.items.slice(0, 2) : [];
+				f.info = { ...f.info, sessionId: `${f.info.sessionId.split("-")[0]}-${Date.now()}`, status: "idle", task: undefined, last: undefined };
+				setTimeout(() => emit(f, { type: "info", info: f.info }), 300);
+				return { ok: true, queued: !!p?.abort };
+			}
+			if (m === "sessions")
+				return [
+					{ id: "r1", first: f.info.task ?? "Current work", modified: Date.now() - 60_000, count: f.items.length, current: true },
+					{ id: "r2", name: "Release notes", first: "Write the 2.3 release notes", modified: Date.now() - 3 * 3600_000, count: 14 },
+					{ id: "r3", first: "Why is the nightly build slow?", modified: Date.now() - 3 * 86400_000, count: 31 },
+				];
+			if (m === "forkPoints") return f.items.filter((i) => i.k === "user").map((i: any) => ({ id: i.id, text: i.text.split("\n")[0], ts: i.ts })).reverse();
 			if (m === "thinking") {
 				const item = f.items.find((i) => i.id === p?.id);
 				const blocks = item?.k === "assistant" ? item.blocks.filter((b) => b.t === "thinking") : [];

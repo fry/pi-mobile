@@ -85,6 +85,12 @@
 	const PROTOCOL = 1; // src/protocol.ts
 	/** Transcript items per page: a short first page opens a session fast over a slow connection. */
 	const FIRST_PAGE = 40;
+	/** pi's built-in session commands, offered in the composer's suggestions. */
+	const PHONE_COMMANDS = [
+		{ name: "new", description: "Start a new session in this terminal", source: "remote" },
+		{ name: "resume", description: "Open an earlier session of this project", source: "remote" },
+		{ name: "fork", description: "Start a new session from an earlier message", source: "remote" },
+	];
 	const OLDER_PAGE = 80;
 
 	// Every machine this phone uses, each with its own key and connection (web/fleet.js).
@@ -1367,7 +1373,17 @@
 		const input = $("input");
 		const text = input.value;
 		if (!text.trim() && !S.attachments.length) return;
-		if (!(await sendText(text, composerImages()))) return;
+		// pi's session commands run here: the terminal's /new, /resume and /fork, through the session menu.
+		const cmd = S.attachments.length ? "" : text.trim();
+		if (cmd === "/new" || cmd === "/resume" || cmd === "/fork") {
+			hideSuggest();
+			if (cmd !== "/new") {
+				input.value = "";
+				autosize();
+				return cmd === "/resume" ? resumeSheet() : forkSheet();
+			}
+			if (!(await sessionAction("new", {}, "start a new session"))) return;
+		} else if (!(await sendText(text, composerImages()))) return;
 		input.value = "";
 		clearAttachments();
 		autosize();
@@ -1390,6 +1406,7 @@
 			if (r.delivered === "steer") toast("Steering message queued");
 			else if (r.delivered === "followUp") toast("Follow-up queued");
 			else if (r.delivered === "command") toast("Command sent");
+			else if (r.delivered === "queuedCommand") toast("The command runs when pi is done");
 			return true;
 		} catch (e) {
 			toast(e.message, "error");
@@ -1397,6 +1414,105 @@
 		} finally {
 			$("sendBtn").disabled = !S.online;
 		}
+	}
+
+	// ── session commands (the terminal's /new, /resume, /fork) ───────────────────────
+	/**
+	 * Replaces the session in this terminal. While pi works the computer says `busy`: you choose to stop
+	 * the run first (the switch follows once pi is idle) or to keep it. True once the computer has it.
+	 */
+	async function sessionAction(action, params, what) {
+		try {
+			let r = await call("session", { action, ...params });
+			if (r?.busy) {
+				if (!confirm(`pi is working. Stop it and ${what}?`)) return false;
+				r = await call("session", { action, ...params, abort: true });
+			}
+			toast(r?.queued ? "Stopping pi, then switching…" : "Switching…");
+			return true;
+		} catch (e) {
+			toast(e.message, "error");
+			return false;
+		}
+	}
+
+	/** "3 min ago", "yesterday", or a date: when a session was last used. */
+	function ago(ms) {
+		const s = Math.max(0, (Date.now() - ms) / 1000);
+		if (s < 60) return "just now";
+		if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+		if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
+		if (s < 172800) return "yesterday";
+		return new Date(ms).toLocaleDateString();
+	}
+
+	/** Earlier sessions of this project; one tap opens it in the same terminal (/resume). */
+	async function resumeSheet() {
+		const info = S.agents.get(S.current);
+		const head = { title: "Resume a session", subtitle: info?.name };
+		openSheet((body) => body.appendChild(loadingNote("Loading sessions…")), head);
+		let list;
+		try {
+			list = await call("sessions");
+		} catch (e) {
+			closeSheet();
+			return toast(e.message, "error");
+		}
+		openSheet((body) => {
+			if (!list.length) return body.appendChild(el("p", "note", "No other sessions in this project yet."));
+			const g = group(body);
+			for (const x of list) {
+				const title = x.name || x.first || "(no messages)";
+				row(g, {
+					title,
+					sub: `${ago(x.modified)} · ${x.count} ${x.count === 1 ? "message" : "messages"}`,
+					cls: `plain${x.current ? " current" : ""}`,
+					trail: x.current ? icon("check", "check") : undefined,
+					label: `${title}${x.current ? ", open now" : ""}`,
+					onclick: async () => {
+						if (x.current) return closeSheet();
+						closeSheet();
+						await sessionAction("resume", { id: x.id }, "open that session");
+					},
+				});
+			}
+		}, head);
+	}
+
+	/** This session's prompts, newest first; a new session starts from the one you pick (/fork). */
+	async function forkSheet() {
+		const info = S.agents.get(S.current);
+		const head = { title: "Fork from a message", subtitle: info?.name };
+		openSheet((body) => body.appendChild(loadingNote("Loading messages…")), head);
+		let list;
+		try {
+			list = await call("forkPoints");
+		} catch (e) {
+			closeSheet();
+			return toast(e.message, "error");
+		}
+		openSheet((body) => {
+			if (!list.length) return body.appendChild(el("p", "note", "This session has no messages to fork from yet."));
+			body.appendChild(el("p", "note", "A new session starts before the message you pick. The terminal gets its text to edit."));
+			const g = group(body);
+			for (const x of list) {
+				row(g, {
+					title: x.text,
+					sub: x.ts ? ago(x.ts) : undefined,
+					cls: "plain",
+					onclick: async () => {
+						closeSheet();
+						await sessionAction("fork", { entryId: x.id }, "fork from that message");
+					},
+				});
+			}
+		}, head);
+	}
+
+	function loadingNote(text) {
+		const p = el("p", "note loading");
+		p.innerHTML = `<span class="spinner" aria-hidden="true"></span> ${esc(text)}`;
+		return p;
 	}
 
 	// ── attachments ────────────────────────────────────────────────────────────────
@@ -1467,6 +1583,10 @@
 			try {
 				S.commands = await call("commands");
 			} catch {}
+			// pi's own session commands, which the phone runs through its session menu.
+			for (const c of PHONE_COMMANDS) if (!S.commands.some((x) => x.name === c.name)) S.commands.push(c);
+			// The text may have changed while the list loaded: suggest for what is there now.
+			return suggest();
 		}
 		const q = m[1].toLowerCase();
 		const hits = S.commands.filter((c) => c.name.toLowerCase().includes(q)).slice(0, 30);
@@ -1750,6 +1870,12 @@
 			if (info?.model && getComputedStyle($("modelBtn")).display === "none")
 				add("Model", modelSheet, "", "chip", `${shortModel(info.model.name || info.model.id)}${info.thinking ? ` · thinking ${info.thinking}` : ""}`);
 			if (S.current) {
+				add("New session", () => {
+					closeSheet();
+					sessionAction("new", {}, "start a new session");
+				}, "", "plus", "In the same terminal, like /new");
+				add("Resume a session", resumeSheet, "", "folder", "An earlier session of this project");
+				add("Fork from a message", forkSheet, "", "copy", "A new session from an earlier prompt");
 				add("Compact context", async () => {
 					closeSheet();
 					try {
