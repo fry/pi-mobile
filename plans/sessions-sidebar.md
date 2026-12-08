@@ -4,6 +4,8 @@ The phone's session list moves from a bottom sheet to a side panel. Sessions gro
 
 Each phase ends green: `npm test`, `npm run typecheck`, and for UI phases `npm run shots`. Commit each phase on its own.
 
+**Status:** phases 1–3 are done. The design system entries are in `docs/ui.md` (Session list, Folder group, Pin). Changes from this plan: pinning shows no success toast (it covered the list); the wide sidebar keeps its order while it has the pointer or focus, instead of on a timer; below 300 px the drawer takes the width and drops the chevrons.
+
 ## Decisions
 
 | | Decision |
@@ -58,7 +60,7 @@ Pure functions in a new `web/sessions-core.js`, loaded by the page and by `node 
 - **Folders:** (1) folders with a session that needs you, by urgency; (2) pinned folders, in pin order; (3) the rest: working before idle, then by name.
 - **Sessions in a folder:** pinned first (pin order), then Needs you → Working → Idle, then by name.
 - **Folder key:** computer id + `cwd` without a trailing `/`.
-- **Stable while open:** the panel sorts when it opens and when a session starts or ends. A status change updates its row in place. Rows never move under your thumb. The wide sidebar re-sorts at most once every few seconds and never during a pointer press.
+- **Stable while open:** the panel sorts when it opens and when a session starts or ends. A status change updates its row in place. Rows never move under your thumb. The wide sidebar keeps its order while it has the pointer or focus, and never redraws during a press.
 
 ## Pinning
 

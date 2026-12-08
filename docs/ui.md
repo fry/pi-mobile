@@ -93,7 +93,7 @@ The sprite lives in `web/index.html` as `<symbol id="i-…">`. Each icon is draw
 | `.i.md` | 18 px |
 | `.i.sm` | 16 px |
 
-Current set: `chev-down chev-right more plus arrow-up arrow-down stop mic-off mic wave file pencil terminal search globe bolt check x alert bell compact refresh voice sliders phone link eye logout folder sparkle lock image chip copy share qr`. To add one, draw it in the same style, and give the icon an `aria-label` whenever it is the only content of a button.
+Current set: `chev-down chev-right more plus arrow-up arrow-down stop mic-off mic wave file pencil terminal search globe bolt check x alert bell compact refresh voice sliders phone link eye logout folder sparkle lock image chip copy share qr menu pin`. To add one, draw it in the same style, and give the icon an `aria-label` whenever it is the only content of a button.
 
 ### 2.6 Motion
 
@@ -115,7 +115,8 @@ Current set: `chev-down chev-right more plus arrow-up arrow-down stop mic-off mi
 ## 3. Layout of the app
 
 ```
-header#top      session button (dot · name · status line) · model pill · menu
+#sidePanel      the session list: a drawer from the left below 900 px, a 300 px sidebar from 900 px
+header#top      menu button (☰, below 900 px) · session button (dot · name · status line) · model pill · menu
 .attention      another session's question (amber bar)        ← under the header
 main#scroller   transcript (.msg.user bubbles, .msg.assistant flush, .tool rows)
 #prompts        pi's question card(s) above the composer      ← what needs you, in the thumb zone
@@ -141,6 +142,9 @@ The helpers are in `web/app.js`. `voice.js` gets them through `window.PiMobile`.
 | Buttons | `.btn` / `.btn.primary` (full width), `.pill` / `.pill.primary`, `.icon-btn`, `.stop-btn`, `.send.ready` | At most one primary per view. Icon-only buttons need `aria-label` |
 | Composer's last button | `#voiceBtn.send.voice-go` ("Voice mode", waveform) and `#sendBtn.send` ("Send") in one spot; `updateSend()` in `app.js` shows exactly one | Empty composer: voice mode, the primary (accent fill). Text, an image or a draft: Send. Focus moves with the swap. While dictating, voice mode hides and keeps its place (`visibility: hidden`): the recorder's ✓ and ✕ are the actions, and the mic doesn't move under the finger. Composer buttons are 40 px discs with a 44 px touch area. The menu's Voice section also has **Voice mode** |
 | Status | `.dot.idle/.working/.waiting/.gone`, `.badge`, `.session-sub.waiting/.working` | Always next to words |
+| Session list | `#sidePanel` (`.side`, `.side-head`, `.side-list`), drawn by `sessionTree()` in `app.js`; grouping and order in `web/sessions-core.js` (`PiSessions`, tested by `node --test`) | Below 900 px a drawer (`.side.open`, `--shadow-2`, `slide-in`) behind the menu button `#navBtn`, whose amber `.nav-badge` counts the other sessions that need you; the session button opens it too. It is a modal dialog while open: `#app` is `inert`, Escape, the scrim, ✕ and a swipe to the left close it, focus returns to the opener. A swipe from the left edge opens it only in the Home Screen app and the native apps (Safari owns that edge for Back). From 900 px it is a sidebar (`<nav>`, flat `--surface`, a hairline) and `#app` moves right. Voice mode covers the screen, so its session button opens the same list as a sheet (`sessionsSheet()`, `.sheet-sessions`). Below 300 px the drawer takes the width and drops the chevrons |
+| Folder group | `.folder` > `.folder-head` (`.folder-toggle` · `.folder-more`) + a `.group` of rows | The header is a 48 px button that folds the folder (`aria-expanded`; the fold is this phone's, in `localStorage`): `folder` icon, the folder's name (two folders with the same name add their parent: `work/api`), a `pin` mark, the count, and the short path (after the computer's name when there are several); folded, the path line says the state in words ("1 needs you · 2 idle") and the amber badge counts questions. The ⋯ beside it (a sibling, never inside) opens the folder's sheet: Pin folder, New session here (herdr), Fold. A row's title is the session's name, or its task when the name is just the folder's. A long press (500 ms) or right-click on a row opens the conversation's sheet (Open, Pin conversation, Pin folder); the click that ends the press is swallowed wherever it lands. A pinned conversation that no longer runs is a grey `.row.gone` ("Not running"); a pinned folder with nothing running says "No session runs here" |
+| Pin | `icon("pin", "sm pin-mark")` after a folder's name or in a row's trail; "pinned" in the accessible name | Pins live on each computer (`pins.json`, the hub's `pin` call and `pins` event) and every paired device sees them. Pinning changes the list at once, with no toast (it would cover the list); a refusal puts it back and says why. The ⋯ menu has Pin this conversation / Pin this folder for the open session |
 | Banners | `.attention` (another session asks), `.banner` (connection), `.onboard` (one-time offer) | Under the header, one line, the whole bar is the target |
 | Tool step | `details.tool` > `summary` (`.ticon` · `.tname` · `.ttitle` · `.tstate`) | One quiet row; output on tap; failures open by themselves |
 | Text | `.md` (markdown), `.msg.user`, `.err-line`, `details.thinking` | Assistant text flush on the page; tables and code scroll sideways inside themselves |
@@ -155,7 +159,7 @@ The helpers are in `web/app.js`. `voice.js` gets them through `window.PiMobile`.
 
 ## 5. Patterns
 
-- **What needs you comes first.** An open question is pi's question card above the composer, with nothing over it. Another session's question shows as the attention bar. The session list is grouped Needs you → Working → Idle.
+- **What needs you comes first.** An open question is pi's question card above the composer, with nothing over it. Another session's question shows as the attention bar, and the menu button's badge counts them. The session list groups sessions by folder: folders with a session that needs you first, then pinned folders in the order you pinned them, then working before idle. In a folder: pinned conversations first, then Needs you → Working → Idle. The order holds while you use the list (the drawer is open, or the sidebar has the pointer or focus) and only statuses change, so rows never move under a finger.
 - **Choosing.**
   - Two modes: `.seg`.
   - A short list where the choice applies at once: rows with a check.
@@ -203,9 +207,10 @@ npm run shots -- --forced  # forced colours        npm run shots -- --reduced   
 npm run shots -- --only voice --theme dark --width 390 --out /tmp/s
 ```
 
-`shots` (`test/ui/shots.mjs`) uses `puppeteer-core` with the local Chrome; set `CHROME=/path` if it is not in the usual place. It covers six flows:
-- **app:** pairing, sessions, transcript, open tools, working, confirm and select questions, menu, models, new session, slash commands, and focus rings, including inside a sheet;
-- **voice:** dictation, every voice-mode state, mute, the settings sheet, push to talk with a real held press;
+`shots` (`test/ui/shots.mjs`) uses `puppeteer-core` with the local Chrome; set `CHROME=/path` if it is not in the usual place. It covers seven flows:
+- **app:** pairing, the session list in its drawer (folders in order, a long press on a row, pinning a conversation and a folder, a folded folder, a pinned conversation that no longer runs), transcript, open tools, working, confirm and select questions, menu, models, new session, slash commands, and focus rings, including inside a sheet;
+- **sidebar:** the same list as a sidebar at 1024 px (once per theme, whatever `--width` says), and the layout beside the transcript;
+- **voice:** dictation, every voice-mode state, mute, the settings sheet, the session list as a sheet, push to talk with a real held press;
 - **draft:** a long dictation forming into a draft with the real drafting engine and a scripted recogniser and models (`window.PiDraftDebug` shortens the chunks; the microphone is a buzz made in the page): forming, a change glowing, the 9-minute warning, the check, dictating a change, the change (struck through), the same without motion (margin marks), editing as text, sent, kept as text, and lost by the computer while forming (`lose` on the fixture's stdin): the sheet says so, then ✓ makes the whole recording a dictation;
 - **picker:** the voice picker from the menu and from voice mode;
 - **machines:** a second fixture computer offered and added, one list from both, the Computers menu, the box going offline and coming back then a second offer added from its notification without a sheet (`box`, `box again`, `box off`, `box on` on the fixture's stdin), and a herdr New session started on the box (its folders only; the fixture logs `spawn <computer> <folder>`);

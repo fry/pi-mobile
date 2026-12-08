@@ -190,7 +190,9 @@ header#top { display: flex; align-items: center; gap: 4px; padding: calc(6px + v
 .session-sub.waiting { color: var(--warn); font-weight: 600; }
 .session-sub.working { color: var(--busy); }
 header#top.bare .chev, header#top.bare .dot { display: none; }
-.others { margin-left: auto; flex: none; min-width: 22px; height: 22px; padding: 0 7px; border-radius: 999px; background: var(--warn-dot); color: #1b1203; font-size: 12px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; }
+/* The menu button opens the session list; its amber badge counts the other sessions that need you. */
+.nav-btn { position: relative; }
+.nav-badge { position: absolute; top: 3px; right: 1px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; background: var(--warn-dot); color: #1b1203; font-size: 12px; font-weight: 700; line-height: 1; display: inline-flex; align-items: center; justify-content: center; box-shadow: 0 0 0 2px var(--bg); font-variant-numeric: tabular-nums; }
 
 .dot { position: relative; width: 10px; height: 10px; border-radius: 50%; background: var(--fill-2); flex: none; }
 .dot.idle { background: var(--ok); }
@@ -501,6 +503,59 @@ textarea#input::placeholder { color: var(--muted); white-space: nowrap; overflow
 .btn + .btn { margin-top: 8px; }
 .linkbox { margin-top: 8px; font-family: var(--mono); font-size: 13px; line-height: 1.45; padding: 12px 14px; border-radius: var(--r-m); background: var(--code-bg); border: 1px solid var(--border); word-break: break-all; color: var(--text-2); }
 
+/* ── session list: a drawer on a phone, a sidebar from 900 px ────────────────────────────── */
+.side { display: none; flex-direction: column; position: fixed; top: 0; bottom: 0; left: 0; z-index: 9; width: min(86vw, 340px); padding-top: var(--safe-t); background: var(--surface); }
+.side.open { display: flex; border-radius: 0 var(--r-xl) var(--r-xl) 0; box-shadow: var(--shadow-2); animation: slide-in .26s var(--ease); }
+@keyframes slide-in { from { transform: translateX(-100%); } }
+.side-scrim { position: fixed; inset: 0; z-index: 8; background: var(--scrim); animation: fade .2s var(--ease); }
+.side-head { display: flex; align-items: flex-start; gap: 8px; padding: 10px 12px 2px 16px; }
+.side-head .grow { flex: 1; min-width: 0; }
+.side-head h2 { margin: 6px 0 0; font-size: 20px; font-weight: 700; letter-spacing: -.015em; }
+.side-head h2:focus { outline: none; }
+.side-head .subtitle { font-size: 13px; color: var(--muted); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.side-list { flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; padding: 4px 12px calc(20px + var(--safe-b)); }
+.side-list > .note { margin-top: 16px; }
+.side-new { margin-top: 20px; }
+@media (min-width: 900px) {
+	body.paired .side { display: flex; width: 300px; border-right: 1px solid var(--border); }
+	body.paired #app { margin-left: 300px; }
+	body.paired .toasts { left: 300px; }
+	body.paired #navBtn, body.paired .side-close, body.paired .side-scrim { display: none !important; }
+}
+
+/* A folder: its header folds it (tap) and has its actions (⋯); its sessions are a grouped list. */
+.folder { margin-top: 10px; }
+.folder > .section { margin-top: 8px; }
+.folder-head { display: flex; align-items: center; gap: 2px; }
+.folder-toggle { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 4px 6px 4px 8px; border-radius: var(--r-m); text-align: left; }
+.folder-toggle:active { background: var(--panel-2); }
+.folder-toggle > .i:first-child { width: 20px; height: 20px; color: var(--text-2); }
+.folder-toggle .grow { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.folder-name { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 15px; font-weight: 650; letter-spacing: -.01em; }
+.folder-name .label { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.folder-name .count { flex: none; font-size: 13px; font-weight: 600; color: var(--muted); letter-spacing: 0; }
+.folder-sub { font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.folder-sub.waiting { color: var(--warn); font-weight: 600; }
+.folder-chev { width: 16px; height: 16px; flex: none; color: var(--muted); stroke-width: 2.4; transition: transform .2s var(--ease); }
+.folder-toggle[aria-expanded="false"] .folder-chev { transform: rotate(-90deg); }
+.folder-more { color: var(--muted); }
+.folder .group { margin-top: 2px; }
+.folder-empty { margin: 0 8px 8px 38px; font-size: 13px; color: var(--muted); }
+.pin-mark { color: var(--muted); stroke-width: 2.2; flex: none; }
+.row .pin-mark { width: 16px; height: 16px; }
+.row.gone .title { color: var(--text-2); }
+/* A long press on a session row opens its actions; no text selection or callout gets in the way. */
+.folder .row { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+.sheet-sessions .folder:first-child { margin-top: 0; }
+/* Very narrow (the iOS app at its largest text sizes): the titles get the room. The fold state stays in
+   aria-expanded and in what shows; a row is a button without its chevron. */
+@media (max-width: 300px) {
+	.side { width: calc(100vw - 16px); }
+	.side-list { padding-inline: 8px; }
+	.folder-chev, .folder .row .trail { display: none; }
+	.folder-toggle { gap: 8px; padding-left: 6px; }
+}
+
 /* ── toasts ───────────────────────────────────────────────────────────────────── */
 /* Toasts drop in under the header, so they never cover the composer or pi's questions. */
 .toasts { position: fixed; left: 0; right: 0; top: calc(66px + var(--safe-t)); display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none; z-index: 20; padding: 0 16px; }
@@ -516,9 +571,10 @@ textarea#input::placeholder { color: var(--muted); white-space: nowrap; overflow
 }
 @media (forced-colors: active) {
 	.compose-box, .prompt, .group, .row, .tool > summary, .model-btn, .seg button, .pill, .btn, .send, .attention, .onboard,
-	.prompt .pact button, .chips button, .sheet-close, .stop-btn, .toast, .sheet-panel, .thumb, .viewer-btn { border: 1px solid CanvasText; }
+	.prompt .pact button, .chips button, .sheet-close, .stop-btn, .toast, .sheet-panel, .thumb, .viewer-btn, .side.open { border: 1px solid CanvasText; }
+	body.paired .side { border-right: 1px solid CanvasText; }
 	.primary, .chips button[aria-pressed="true"], .seg button[aria-pressed="true"] { border-width: 3px; }
-	.dot, .badge, .others { forced-color-adjust: none; }
+	.dot, .badge, .nav-badge { forced-color-adjust: none; }
 }
 
 /* ── voice ─────────────────────────────────────────────────────────────────────────────────── */

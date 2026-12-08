@@ -12,6 +12,7 @@
 // check, refining by voice with and without motion, editing as text, sending, keeping as text, lost by
 // the computer),
 // picker (the voice picker from the menu and voice mode),
+// sidebar (the session list beside the transcript at 1024 px; once per theme, whatever --width says),
 // machines (a second computer offered, added, listed, offline and back), scan (Add a computer's QR scan
 // sheet: a live camera reading a code that isn't pi's, through BarcodeDetector and through the vendored
 // jsQR, then camera access off and no camera).
@@ -32,7 +33,7 @@ const { values: opt } = parseArgs({
 		out: { type: "string", default: "shots" },
 		width: { type: "string", default: "390,320" },
 		theme: { type: "string", default: "light,dark" },
-		only: { type: "string", default: "app,voice,draft,picker,machines,scan" },
+		only: { type: "string", default: "app,sidebar,voice,draft,picker,machines,scan" },
 		port: { type: "string", default: "7979" },
 		forced: { type: "boolean", default: false },
 		reduced: { type: "boolean", default: false },
@@ -72,6 +73,7 @@ const camera = join(tmpdir(), "pi-mobile-camera-qr.y4m");
 const report = { errors: [], axe: {}, checks: {} };
 
 async function session(theme, width, flow) {
+	if (flow === "sidebar") width = 1024;
 	const fx = spawn(process.execPath, ["--experimental-strip-types", "--no-warnings", FIXTURE, opt.port], { stdio: ["pipe", "pipe", "inherit"] });
 	let buf = "";
 	const link = await new Promise((resolve, reject) => {
@@ -99,7 +101,7 @@ async function session(theme, width, flow) {
 	const page = await browser.newPage();
 	// No speech or audio may reach whoever runs this: --mute-audio doesn't cover speechSynthesis on macOS.
 	await page.evaluateOnNewDocument(NO_SOUND);
-	await page.setViewport({ width, height: 844, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+	await page.setViewport(flow === "sidebar" ? { width, height: 768, deviceScaleFactor: 1, hasTouch: true } : { width, height: 844, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
 	// Through CDP: puppeteer's emulateMediaFeatures refuses forced-colors.
 	const cdp = await page.createCDPSession();
 	const media = (reduce = opt.reduced) =>
@@ -133,7 +135,7 @@ async function session(theme, width, flow) {
 		const wide = await page.evaluate(() => {
 			const out = [];
 			if (document.documentElement.scrollWidth > innerWidth + 1) out.push(`page ${document.documentElement.scrollWidth}px > ${innerWidth}px`);
-			for (const e of document.querySelectorAll("header#top, .sheet-panel, .prompt, #composer, #voice, .attention, .dict-bar"))
+			for (const e of document.querySelectorAll("header#top, .sheet-panel, .prompt, #composer, #voice, .attention, .dict-bar, #sidePanel, .side-list"))
 				if (e.offsetParent !== null || getComputedStyle(e).position === "fixed")
 					if (e.scrollWidth > e.clientWidth + 1) out.push(`${e.id ? `#${e.id}` : e.className} ${e.scrollWidth}px > ${e.clientWidth}px`);
 			return out;
@@ -149,6 +151,65 @@ async function session(theme, width, flow) {
 		await sleep(350);
 	};
 	const closeSheet = () => page.evaluate(() => document.querySelector(".sheet-backdrop")?.click()).then(() => sleep(300));
+	// The session list: a drawer behind the menu button on a phone, a sidebar from 900 px.
+	const openList = async () => {
+		await tap("#sessionBtn");
+		await page.waitForFunction(() => getComputedStyle(document.querySelector("#sidePanel")).display !== "none", { timeout: 5000 });
+		await sleep(300);
+	};
+	const closeList = () => page.evaluate(() => document.querySelector("#sideScrim:not([hidden])")?.click()).then(() => sleep(300));
+	// A finger held on an element (a long press).
+	const hold = async (sel) => {
+		const h = await page.waitForSelector(sel, { visible: true, timeout: 10000 });
+		await h.evaluate((e) => e.scrollIntoView({ block: "center" }));
+		const b = await h.boundingBox();
+		await page.touchscreen.touchStart(b.x + b.width / 2, b.y + b.height / 2);
+		await sleep(700);
+		await page.touchscreen.touchEnd();
+		await sleep(400);
+	};
+	const listOrder = () =>
+		page.evaluate(() =>
+			[...document.querySelectorAll("#sidePanel .folder")].map((f) => [
+				f.querySelector(".folder-name .label")?.textContent ?? f.querySelector(".section")?.textContent,
+				[...f.querySelectorAll(".row")].map((r) => r.dataset.agent || r.querySelector(".title").textContent),
+			]),
+		);
+	// Pins, folders and a conversation that stopped, in the session list (the drawer, or the sidebar).
+	const listStates = async (pre) => {
+		await step("list states", async () => {
+			const before = await listOrder();
+			report.checks[`${tag} list order`] = before;
+			// What needs you first; the pinned folder where nothing runs; then working, then idle; in api the stopped pin leads.
+			if (JSON.stringify(before.map((g) => g[0])) !== JSON.stringify(["infra", "docs", "web", "api"]) || before[3][1][0] !== "Speed up the nightly build")
+				throw new Error(`list order: ${JSON.stringify(before)}`);
+			await hold('#sidePanel .row[data-agent="f-release"]');
+			await shot(`${pre}b-session-actions`);
+			await tap(".sheet-panel .row", "Pin conversation");
+			await page.waitForFunction(() => document.querySelector('#sidePanel .row[data-agent="f-release"] .pin-mark'), { timeout: 5000 });
+			await sleep(300);
+			await shot(`${pre}c-pinned`);
+			await tap('#sidePanel .folder-more[aria-label^="web"]');
+			await shot(`${pre}d-folder-actions`);
+			await tap(".sheet-panel .row", "Pin folder");
+			await page.waitForFunction(() => document.querySelector("#sidePanel .folder-toggle[aria-label^='web, pinned']"), { timeout: 5000 });
+			const after = await listOrder();
+			report.checks[`${tag} list order after pinning`] = after;
+			if (JSON.stringify(after.map((g) => g[0])) !== JSON.stringify(["infra", "docs", "web", "api"]) || JSON.stringify(after[3][1].slice(0, 2)) !== JSON.stringify(["Speed up the nightly build", "f-release"]))
+				throw new Error(`list order after pinning: ${JSON.stringify(after)}`);
+			await tap("#sidePanel .folder-toggle", "api");
+			await shot(`${pre}e-folded`);
+			await tap("#sidePanel .folder-toggle", "api");
+			await tap("#sidePanel .row.gone");
+			await shot(`${pre}f-not-running`);
+			await closeSheet();
+		});
+	};
+	const pickSession = async (agent) => {
+		await openList();
+		await tap(`#sidePanel .row[data-agent="${agent}"]`);
+		await sleep(500);
+	};
 	const step = async (name, fn) => {
 		try {
 			await Promise.race([fn(), sleep(25000).then(() => Promise.reject(new Error("timeout")))]);
@@ -193,9 +254,7 @@ async function session(theme, width, flow) {
 			};
 		}, on);
 	const openApi = async () => {
-		await tap("#sessionBtn");
-		await tap(".sheet-panel .row", "api");
-		await sleep(500);
+		await pickSession("f-api");
 	};
 
 	try {
@@ -208,9 +267,12 @@ async function session(theme, width, flow) {
 			await ready();
 			await shot("02-opens-on-waiting-session");
 			await step("sessions", async () => {
-				await tap("#sessionBtn");
+				await openList();
 				await shot("03-sessions");
-				await tap(".sheet-panel .row", "api");
+			});
+			await listStates("03");
+			await step("open a session", async () => {
+				await tap('#sidePanel .row[data-agent="f-api"]');
 				await sleep(500);
 				await shot("04-transcript");
 			});
@@ -266,10 +328,11 @@ async function session(theme, width, flow) {
 				await closeSheet();
 			});
 			await step("new-session", async () => {
-				await tap("#sessionBtn");
-				await tap(".sheet-panel .btn", "New session");
+				await openList();
+				await tap("#sidePanel .btn", "New session");
 				await shot("12-new-session");
 				await closeSheet();
+				await closeList();
 			});
 			await step("slash", async () => {
 				await page.type("#input", "/");
@@ -369,9 +432,7 @@ async function session(theme, width, flow) {
 				report.checks[`${tag} swipe down puts the keyboard away`] = swiped;
 				if (swiped.focused || swiped.kb) throw new Error(`swipe down: ${JSON.stringify(swiped)}`);
 				// A focus from code (after a dictation) with pi's question card on screen: the composer still sits on the keyboard.
-				await tap("#sessionBtn");
-				await tap(".sheet-panel .row", "infra");
-				await sleep(500);
+				await pickSession("f-infra");
 				await page.evaluate(() => {
 					document.querySelector("#input").focus({ preventScroll: true });
 					visualViewport.dispatchEvent(new Event("resize"));
@@ -390,9 +451,7 @@ async function session(theme, width, flow) {
 				await sleep(150);
 				if (await page.evaluate(() => document.documentElement.classList.contains("kb"))) throw new Error("keyboard stayed open");
 				if (insets) await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: {} }).catch(() => {});
-				await tap("#sessionBtn");
-				await tap(".sheet-panel .row", "api");
-				await sleep(400);
+				await pickSession("f-api");
 			});
 			// Keyboard: the focus ring is visible, and whole inside a sheet's grouped rows.
 			await step("keyboard", async () => {
@@ -410,6 +469,25 @@ async function session(theme, width, flow) {
 				});
 				await shot("15-focus-in-sheet");
 				await page.keyboard.press("Escape");
+			});
+		}
+
+		if (flow === "sidebar") {
+			await ready();
+			await shot("s1-sidebar");
+			await listStates("s1");
+			await step("open from the sidebar", async () => {
+				await tap('#sidePanel .row[data-agent="f-api"]');
+				await sleep(600);
+				await shot("s2-sidebar-transcript");
+				const layout = await page.evaluate(() => ({
+					nav: getComputedStyle(document.querySelector("#navBtn")).display,
+					side: Math.round(document.querySelector("#sidePanel").getBoundingClientRect().width),
+					app: Math.round(document.querySelector("#app").getBoundingClientRect().left),
+					current: document.querySelector("#sidePanel .row.current")?.dataset.agent,
+				}));
+				report.checks[`${tag} sidebar layout`] = layout;
+				if (layout.nav !== "none" || layout.side !== 300 || layout.app !== 300 || layout.current !== "f-api") throw new Error(`sidebar: ${JSON.stringify(layout)}`);
 			});
 		}
 
@@ -457,6 +535,11 @@ async function session(theme, width, flow) {
 				await shot("v08-settings");
 				await tap(".sheet-panel .seg button", "Push to talk");
 				await shot("v09-settings-push-to-talk");
+				await tap(".sheet-close");
+				// Voice mode covers the screen: its session switch is the grouped list as a sheet.
+				await tap("#vSession");
+				await page.waitForFunction(() => document.querySelector(".sheet-sessions .folder-toggle"), { timeout: 5000 });
+				await shot("v09b-sessions");
 				await tap(".sheet-close");
 				await shot("v10-push-to-talk");
 				// Hold the circle: listening while held, ends on release; a short tap toggles.
@@ -591,10 +674,10 @@ async function session(theme, width, flow) {
 				await sleep(1500);
 			});
 			await step("one list", async () => {
-				await tap("#sessionBtn");
+				await openList();
 				await shot("m2-sessions");
-				report.checks[`${tag} sessions from two computers`] = await page.evaluate(() => [...document.querySelectorAll(".sheet-panel .row .sub")].map((x) => x.textContent));
-				await tap(".sheet-panel .row", "deploy");
+				report.checks[`${tag} sessions from two computers`] = await page.evaluate(() => [...document.querySelectorAll("#sidePanel .folder-sub")].map((x) => x.textContent));
+				await tap('#sidePanel .row[data-agent="f-deploy"]');
 				await sleep(600);
 				await shot("m3-box-session");
 				report.checks[`${tag} header names the computer`] = await page.evaluate(() => document.querySelector("#sessionSub").textContent);
@@ -609,9 +692,9 @@ async function session(theme, width, flow) {
 				await say("box off");
 				await sleep(2500);
 				await shot("m5-box-offline");
-				await tap("#sessionBtn");
+				await openList();
 				await shot("m6-sessions-offline");
-				await closeSheet();
+				await closeList();
 				await say("box on");
 				await page.waitForFunction(() => !document.querySelector("#banner") || document.querySelector("#banner").hidden, { timeout: 12000 });
 				await shot("m7-box-back");
@@ -629,8 +712,8 @@ async function session(theme, width, flow) {
 			});
 			await step("new session on the box", async () => {
 				// herdr's New session with two computers: pick the box, see its folders, and it starts there.
-				await tap("#sessionBtn");
-				await tap(".sheet-panel .btn", "New session");
+				await openList();
+				await tap("#sidePanel .btn", "New session");
 				await tap(".sheet-panel .seg button", "hetzner-box");
 				await shot("m9-new-session-box");
 				const offered = await page.evaluate(() => ({
@@ -784,8 +867,9 @@ async function session(theme, width, flow) {
 }
 
 for (const theme of opt.theme.split(","))
-	for (const width of opt.width.split(",").map(Number))
+	for (const [w, width] of opt.width.split(",").map(Number).entries())
 		for (const flow of opt.only.split(",")) {
+			if (flow === "sidebar" && w > 0) continue;
 			process.stdout.write(`${theme} ${width} ${flow}… `);
 			await session(theme, width, flow);
 			console.log("done");

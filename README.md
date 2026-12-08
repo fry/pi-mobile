@@ -49,7 +49,8 @@ That's the setup. The first time it shows a QR code: scan it, the panel closes b
 
 On the phone:
 
-- Sessions are sorted by who needs you: asking a question, then working, then idle, each with its task and latest reply.
+- The menu button (☰) opens your sessions, grouped by the folder they run in; on a tablet or computer screen the list stays beside the transcript. A folder with a session that needs you comes first, then the folders you pinned, then working before idle. Each session shows its task and latest reply.
+- Pin a folder (its ⋯) or a conversation (long press on it, or ⋯ → Pin this conversation) to keep it at the top. Pins live on the computer, so all your devices show them. A pinned folder stays when nothing runs there; a pinned conversation that stopped shows as "Not running".
 - The header says what the open session is doing ("Working · 0:42", "Needs you · Allow file change?").
 - Tool calls are single rows (Read, Ran, Edited…); tap one for its output. Failures open with their error; edits show a diff.
 - Only the session on screen streams its output, so ten busy sessions cost little battery or data.

@@ -32,6 +32,15 @@ const BOX_PORT = port + 1;
 // The page may call the second fixture computer (not on a tailnet, so it is listed explicitly).
 const config = { port, enabled: true, machineOrigins: [`http://127.0.0.1:${BOX_PORT}`] };
 const laptop = { id: "fx-laptop", name: "MacBook Pro" };
+// Pins on the laptop: a folder where nothing runs now, and a conversation that stopped (the session list's
+// pinned states). `pin` and `unpin` on stdin aren't needed: the phone pins through the real hub.
+writeFileSync(
+	join(dir, "pins.json"),
+	JSON.stringify({
+		folders: [{ cwd: "/Users/you/work/docs", at: 1 }],
+		sessions: [{ id: "s-old", cwd: "/Users/you/work/api", title: "Speed up the nightly build", at: 2 }],
+	}),
+);
 // PI_MOBILE_FIXTURE_HTTPS=https://… pretends Tailscale Serve gave the hub that address (for the secure-address UI).
 const https = process.env.PI_MOBILE_FIXTURE_HTTPS;
 const hub = new Hub({
@@ -132,6 +141,12 @@ const fakes: Fake[] = [
 	{
 		info: { agent: "f-web", pid: 102, sessionId: "s2", name: "web", task: "Migrate the settings page to the new form components", cwd: "/Users/you/work/web", status: "working", since: now - 72_000, model: { provider: "anthropic", id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", reasoning: true }, thinking: "low", cost: 1.87, last: "Moving the validation into the shared hook next.", herdr: true },
 		items: [{ k: "user", id: "w1", text: "Migrate the settings page to the new form components", images: 0, ts: now - 300_000 }],
+		n: 0,
+	},
+	// A second session in the api folder, named by hand: the list groups it with the first.
+	{
+		info: { agent: "f-release", pid: 104, sessionId: "s5", name: "release", task: "Write the 2.3 release notes", cwd: "/Users/you/work/api", status: "idle", model: { provider: "anthropic", id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", reasoning: true }, thinking: "low", cost: 0.08, last: "The draft is in CHANGELOG.md.", herdr: true },
+		items: [{ k: "user", id: "r1", text: "Write the 2.3 release notes", images: 0, ts: now - 1_200_000 }],
 		n: 0,
 	},
 	{

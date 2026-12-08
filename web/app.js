@@ -8,6 +8,8 @@
 	const DEVICE_KEY = "pi-mobile-device";
 	const AGENT_KEY = "pi-mobile-agent";
 	const MODE_KEY = "pi-mobile-mode";
+	/** Folders this phone shows folded in the session list (a view preference of this phone, unlike pins). */
+	const COLLAPSED_KEY = "pi-mobile-collapsed";
 
 	// ── storage ────────────────────────────────────────────────────────────────────
 	const store = {
@@ -80,7 +82,12 @@
 		pushKeys: new Map(), // machine -> the push key it signs with
 		notifyOn: new Map(), // machine -> it holds this browser's push subscription (hub `pushOn`)
 		notifyWhy: new Map(), // machine -> why sharing the subscription with it failed
+		pins: new Map(), // machine -> { folders, sessions } pinned on that computer (hub `pins`)
+		collapsed: new Set(), // folder keys folded in the session list
 	};
+	try {
+		for (const k of store.get(COLLAPSED_KEY) || []) if (typeof k === "string") S.collapsed.add(k);
+	} catch {}
 	const Unauthorized = window.PiFleet.Unauthorized;
 	const PROTOCOL = 1; // src/protocol.ts
 	/** Transcript items per page: a short first page opens a session fast over a slow connection. */
@@ -227,6 +234,10 @@
 	function onMachineEvent(id, ev) {
 		if (ev.type === "machine_offer") return offerMachine(id, ev.offer);
 		if (ev.type === "machine_removed") return machineRemovedElsewhere(id, ev.offer);
+		if (ev.type === "pins") {
+			if (ev.pins && typeof ev.pins === "object") S.pins.set(id, ev.pins);
+			return scheduleSessions();
+		}
 		handleEvent(ev);
 	}
 
@@ -248,6 +259,7 @@
 			b.hidden = false;
 		}
 		updateComposer();
+		scheduleSessions();
 		if (!$("sheet").hidden) window.dispatchEvent(new Event("pi-machines"));
 	}
 
@@ -259,6 +271,8 @@
 			S.agents.delete(a);
 			S.prompts.delete(a);
 		}
+		S.pins.delete(id);
+		scheduleSessions();
 		if (!fleet.machines.length) return unpaired(reason);
 		toast(`${m.name || "A computer"} removed this phone`, "warning");
 		if (!S.agents.has(S.current)) {
@@ -290,6 +304,9 @@
 			}
 			fleet.adopt(id, [...mine]);
 			for (const a of hub.agents) S.agents.set(a.agent, a);
+			// Pins live on each computer and are shared by every device paired with it.
+			if (hub.pins && typeof hub.pins === "object") S.pins.set(id, hub.pins);
+			else S.pins.delete(id);
 			// The subscription's own key wins; without one, the computer serving the app decides.
 			if (!S.push.fromSub && (fleet.get(id)?.primary || !S.push.key)) S.push.key = hub.pushKey;
 			S.push.on = S.push.on || !!hub.pushOn;
@@ -443,6 +460,7 @@
 				loadCurrent();
 			}
 			updateTitle();
+			renderAttention();
 			return;
 		}
 		if (ev.type === "prompt" || ev.type === "prompt_end") {
@@ -1198,6 +1216,10 @@
 		$("menuBtn").hidden = !S.device;
 		const others = sortedAgents().filter((a) => a.agent !== S.current && urgency(a) === 0).length;
 		$("top").classList.toggle("bare", !S.device);
+		// Paired: the session list is a drawer behind the menu button, or a sidebar on a wide screen.
+		$("navBtn").hidden = !S.device;
+		document.body.classList.toggle("paired", !!S.device);
+		if (!S.device) closeDrawer({ restore: false });
 		if (!info) {
 			$("sessionName").textContent = S.device ? (S.agents.size ? "Choose a session" : "pi mobile") : "pi mobile";
 			const sub = $("sessionSub");
@@ -1685,66 +1707,488 @@
 		return r;
 	}
 
-	function sessionsSheet() {
-		const all = sortedAgents();
+	// ── the session list: a drawer on a phone, a sidebar on a wide screen ───────────
+	// Sessions group by the folder they run in; pinned folders and conversations come first, after any
+	// folder with a session that needs you (web/sessions-core.js, plans/sessions-sidebar.md).
+	const PS = window.PiSessions;
+	const wideScreen = matchMedia("(min-width: 900px)");
+	let listOrder = null; // the order on screen, kept while only statuses change
+	let listPressed = false; // a finger is on a row: redraw after it lifts
+	let listDirty = false;
+	let sessionsFrame = 0;
+	let drawerOpener = null;
+
+	const drawerOpen = () => $("sidePanel").classList.contains("open");
+	const panelShown = () => drawerOpen() || (wideScreen.matches && !!S.device);
+	const canPin = (machine) => !!machine && fleet.can(machine, "pins");
+	const pinsOf = (machine) => S.pins.get(machine) || { folders: [], sessions: [] };
+	const herdrOn = (machine) => [...S.agents.values()].some((a) => a.herdr && fleet.machineOf(a.agent) === machine);
+	const listSubtitle = () => (several() ? `On ${fleet.machines.length} computers` : `On ${S.device?.host || "your computer"}`);
+
+	/** What the grouping needs: the reachable sessions, and the pins of the computers that answer. */
+	function listInput() {
+		const sessions = sortedAgents().map((a) => ({
+			agent: a.agent,
+			machine: fleet.machineOf(a.agent) || "",
+			cwd: a.cwd,
+			sessionId: a.sessionId,
+			name: a.name,
+			task: a.task,
+			urgency: urgency(a),
+		}));
+		const pins = {};
+		for (const m of fleet.machines) if ((m.state === "online" || m.state === "connecting") && canPin(m.id) && S.pins.has(m.id)) pins[m.id] = S.pins.get(m.id);
+		return { sessions, pins };
+	}
+
+	function scheduleSessions() {
+		if (sessionsFrame) return;
+		sessionsFrame = requestAnimationFrame(() => {
+			sessionsFrame = 0;
+			renderSessions();
+		});
+	}
+
+	/**
+	 * Draws the side panel. The order holds while you use the list (the drawer is open, or the sidebar has
+	 * the pointer or focus) and only statuses change; `fresh` sorts again (the drawer opens).
+	 */
+	function renderSessions({ fresh = false } = {}) {
+		const panel = $("sidePanel");
+		$("sideSub").textContent = listSubtitle();
+		if (!panelShown() || listPressed) {
+			listDirty = true;
+			return;
+		}
+		listDirty = false;
+		const keep = !fresh && listOrder && (drawerOpen() || panel.matches(":hover, :focus-within"));
+		const focused = panel.contains(document.activeElement) ? document.activeElement.dataset.focus : undefined;
+		listOrder = sessionTree($("sideList"), { prev: keep ? listOrder : null, onPick: (agent) => openAgent(agent) });
+		if (focused) panel.querySelector(`[data-focus="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
+	}
+
+	/** The grouped list, into `box`: the side panel, or the sheet voice mode opens. Returns the order shown. */
+	function sessionTree(box, { prev, onPick }) {
+		const { sessions, pins } = listInput();
+		const { groups, order } = PS.groupSessions(sessions, pins, prev);
+		const out = [];
+		const away = fleet.machines.filter((m) => m.state !== "online" && m.state !== "connecting");
+		if (!groups.length && !away.length) out.push(el("p", "note", "No pi session is shared right now. Run /remote in pi on your computer."));
+		for (const g of groups) out.push(folderNode(g, onPick));
+		// A computer that can't be reached says so, instead of its sessions silently vanishing.
+		if (away.length) {
+			const wrap = el("div", "folder");
+			section(wrap, "Offline", away.length);
+			const g = group(wrap);
+			for (const m of away) row(g, { lead: el("span", "lead dot gone"), title: m.name || "Computer", sub: awayLine(m), cls: "plain", onclick: () => machineSheet(m.id) });
+			out.push(wrap);
+		}
+		if ([...S.agents.values()].some((a) => a.herdr)) {
+			const add = el("button", "btn side-new");
+			add.dataset.focus = "new";
+			add.append(icon("plus"), "New session");
+			add.onclick = () => newSessionSheet();
+			out.push(add);
+		}
+		box.replaceChildren(...out);
+		return order;
+	}
+
+	/** Where a folder is: its short path, after its computer when there are several. */
+	function folderWhere(g) {
+		const where = several() ? fleet.get(g.machine)?.name || "" : "";
+		return [where, shortPath(g.cwd)].filter(Boolean).join(" · ");
+	}
+
+	function folderNode(g, onPick) {
+		const folded = S.collapsed.has(g.key);
+		const wrap = el("section", "folder");
+		const head = el("div", "folder-head");
+		const toggle = el("button", "folder-toggle");
+		toggle.dataset.focus = `f:${g.key}`;
+		toggle.setAttribute("aria-expanded", String(!folded));
+		const text = el("span", "grow");
+		const name = el("span", "folder-name");
+		name.appendChild(el("span", "label", g.label));
+		if (g.pinned) name.appendChild(icon("pin", "sm pin-mark"));
+		const live = g.rows.filter((r) => r.kind === "live").length;
+		if (live) name.appendChild(el("span", "count", `· ${live}`));
+		text.appendChild(name);
+		const said = PS.summary(g.counts);
+		text.appendChild(el("span", `folder-sub${folded && g.counts.needs ? " waiting" : ""}`, folded && said ? said : folderWhere(g)));
+		toggle.append(icon("folder"), text);
+		if (folded && g.counts.needs) toggle.appendChild(el("span", "badge", String(g.counts.needs)));
+		toggle.appendChild(icon("chev-down", "folder-chev"));
+		toggle.setAttribute("aria-label", `${g.label}${g.pinned ? ", pinned" : ""}, ${folderWhere(g)}${said ? `, ${said}` : ""}`);
+		toggle.onclick = () => {
+			if (folded) S.collapsed.delete(g.key);
+			else S.collapsed.add(g.key);
+			store.set(COLLAPSED_KEY, [...S.collapsed]);
+			renderSessions();
+			if (!$("sidePanel").contains(toggle) && !$("sheet").hidden) sessionsSheet();
+		};
+		const more = el("button", "icon-btn folder-more");
+		more.dataset.focus = `m:${g.key}`;
+		more.setAttribute("aria-label", `${g.label}: folder actions`);
+		more.setAttribute("aria-haspopup", "dialog");
+		more.appendChild(icon("more"));
+		more.onclick = () => folderSheet(g);
+		head.append(toggle, more);
+		wrap.appendChild(head);
+		if (folded) return wrap;
+		if (!g.rows.length) {
+			wrap.appendChild(el("p", "folder-empty", "No session runs here"));
+			if (herdrOn(g.machine)) {
+				const gr = group(wrap);
+				const r = row(gr, { lead: "plus", title: "New session here", cls: "plain", onclick: () => newSessionSheet(g.machine, g.cwd) });
+				r.dataset.focus = `n:${g.key}`;
+			}
+			return wrap;
+		}
+		const gr = group(wrap);
+		for (const r of g.rows) (r.kind === "live" ? liveRow : goneRow)(gr, g, r, onPick);
+		return wrap;
+	}
+
+	/** A running session in its folder: its title, then pi's question or latest reply. */
+	function liveRow(gr, g, r, onPick) {
+		const a = S.agents.get(r.agent);
+		if (!a) return;
+		const asks = [...(S.prompts.get(a.agent)?.values() || [])];
+		let extra;
+		if (asks.length) extra = el("span", "ask", asks[0].title);
+		else if (a.status === "waiting") extra = el("span", "ask", "Waiting for input in the terminal");
+		else if (a.last) extra = el("span", "last", a.last);
+		const trail = el("span", "");
+		trail.style.display = "contents";
+		if (r.pinned) trail.appendChild(icon("pin", "sm pin-mark"));
+		if (asks.length) trail.appendChild(el("span", "badge", String(asks.length)));
+		trail.appendChild(a.agent === S.current ? icon("check", "check") : icon("chev-right", "trail"));
+		const state = ["needs you", "working", "idle"][r.urgency];
+		const node = row(gr, {
+			lead: el("span", `lead dot ${a.status}`),
+			title: r.title,
+			// A session someone named says its task too; one named after its folder already shows the task.
+			sub: r.title === a.name && a.task && a.task !== a.name ? a.task : undefined,
+			extra,
+			trail,
+			cls: a.agent === S.current ? "current" : "",
+			label: `${r.title}${r.pinned ? ", pinned" : ""}, ${state}${asks.length ? `: ${asks[0].title}` : ""}${a.agent === S.current ? ", open now" : ""}`,
+			onclick: () => onPick(a.agent),
+		});
+		node.dataset.focus = r.id;
+		node.dataset.agent = a.agent;
+		holdable(node, () => conversationSheet(g, r));
+	}
+
+	/** A pinned conversation that no longer runs: grey, with what it was last called. */
+	function goneRow(gr, g, r) {
+		const node = row(gr, {
+			lead: el("span", "lead dot gone"),
+			title: r.title,
+			sub: "Not running",
+			trail: icon("pin", "sm pin-mark"),
+			cls: "gone",
+			label: `${r.title}, pinned, not running`,
+			onclick: () => conversationSheet(g, r),
+		});
+		node.dataset.focus = r.id;
+		holdable(node, () => conversationSheet(g, r));
+	}
+
+	// The click that ends a long press is swallowed wherever it lands: the sheet it opened may be under the
+	// finger by then, and its backdrop would close it again. Only a click right after the finger lifts counts.
+	let holdFired = false;
+	let holdSwallowUntil = 0;
+	document.addEventListener("pointerup", () => {
+		if (!holdFired) return;
+		holdFired = false;
+		holdSwallowUntil = Date.now() + 400;
+	}, true);
+	document.addEventListener("pointercancel", () => (holdFired = false), true);
+	document.addEventListener(
+		"click",
+		(e) => {
+			if (Date.now() >= holdSwallowUntil) return;
+			holdSwallowUntil = 0;
+			e.preventDefault();
+			e.stopImmediatePropagation();
+		},
+		true,
+	);
+
+	/**
+	 * A long press (500 ms) or a right-click opens `fn` instead of the tap. Like the mic: the click that
+	 * follows a long press is swallowed, and a finger that moves is a scroll, not a press.
+	 */
+	function holdable(node, fn) {
+		let timer = 0;
+		let start = null;
+		let fired = false;
+		const lift = () => {
+			clearTimeout(timer);
+			timer = 0;
+			start = null;
+			if (!listPressed) return;
+			listPressed = false;
+			if (listDirty) scheduleSessions();
+		};
+		node.addEventListener("pointerdown", (e) => {
+			if (e.button !== 0) return;
+			fired = false;
+			start = [e.clientX, e.clientY];
+			listPressed = true;
+			timer = setTimeout(() => {
+				timer = 0;
+				fired = holdFired = true;
+				navigator.vibrate?.(10);
+				fn();
+			}, 500);
+		});
+		node.addEventListener("pointermove", (e) => {
+			if (start && Math.hypot(e.clientX - start[0], e.clientY - start[1]) > 10) lift();
+		});
+		for (const t of ["pointerup", "pointercancel", "pointerleave"]) node.addEventListener(t, lift);
+		// A right-click, or Android's own long press (which may come before the timer): once per press.
+		node.addEventListener("contextmenu", (e) => {
+			e.preventDefault();
+			const pressing = !!start;
+			const already = fired;
+			lift();
+			fired = false;
+			if (already) return;
+			if (pressing) holdFired = true;
+			fn();
+		});
+	}
+
+	// ── pins ───────────────────────────────────────────────────────────────────────
+	const isFolderPinned = (machine, cwd) => pinsOf(machine).folders.some((f) => PS.normCwd(f.cwd) === PS.normCwd(cwd));
+	const isSessionPinned = (machine, id) => pinsOf(machine).sessions.some((s) => s.id === id);
+
+	/**
+	 * Pins or unpins on the computer the folder or conversation belongs to. The list changes at once (the
+	 * pin mark, and "pinned" in the row's name) and goes back, with a toast, when the computer refuses. No
+	 * toast when it works: it would land on the list it describes.
+	 */
+	async function setPin(machine, kind, key, on, extra = {}) {
+		if (!canPin(machine)) return toast(`Update pi-mobile on ${fleet.get(machine)?.name || "that computer"} to pin`, "warning");
+		const before = pinsOf(machine);
+		const now = Date.now();
+		const next =
+			kind === "folder"
+				? { ...before, folders: on ? [...before.folders.filter((f) => f.cwd !== key), { cwd: key, at: now }] : before.folders.filter((f) => f.cwd !== key) }
+				: { ...before, sessions: on ? [...before.sessions.filter((s) => s.id !== key), { id: key, cwd: extra.cwd || "", title: extra.title || "", at: now }] : before.sessions.filter((s) => s.id !== key) };
+		S.pins.set(machine, next);
+		renderSessions();
+		try {
+			const pins = await fleet.rpc(machine, "pin", { kind, key, on, ...extra });
+			if (pins && typeof pins === "object") S.pins.set(machine, pins);
+		} catch (e) {
+			S.pins.set(machine, before);
+			toast(e.message, "error");
+		}
+		renderSessions();
+	}
+
+	function pinFolder(machine, cwd, on) {
+		return setPin(machine, "folder", PS.normCwd(cwd), on);
+	}
+	function pinConversation(agentOrPin, on) {
+		const a = typeof agentOrPin === "string" ? S.agents.get(agentOrPin) : null;
+		const machine = a ? fleet.machineOf(a.agent) : agentOrPin.machine;
+		const id = a ? a.sessionId : agentOrPin.id;
+		if (!machine || !id) return;
+		return setPin(machine, "session", id, on, a ? { cwd: a.cwd, title: PS.sessionTitle(a) } : {});
+	}
+
+	/** A folder's actions: pin it, start pi there (herdr), fold it. */
+	function folderSheet(g) {
+		const pinned = isFolderPinned(g.machine, g.cwd);
 		openSheet(
 			(body) => {
-				if (!all.length) body.appendChild(el("p", "note", "No pi session is shared right now. Run /remote in pi on your computer."));
-				const buckets = [
-					["Needs you", all.filter((a) => urgency(a) === 0)],
-					["Working", all.filter((a) => urgency(a) === 1)],
-					["Idle", all.filter((a) => urgency(a) === 2)],
-				];
-				for (const [name, list] of buckets) {
-					if (!list.length) continue;
-					section(body, name, list.length);
-					const g = group(body);
-					for (const a of list) {
-						const asks = [...(S.prompts.get(a.agent)?.values() || [])];
-						let extra;
-						if (asks.length) extra = el("span", "ask", asks[0].title);
-						else if (a.status === "waiting") extra = el("span", "ask", "Waiting for input in the terminal");
-						else if (a.last) extra = el("span", "last", a.last);
-						const trail = el("span", "");
-						trail.style.display = "contents";
-						if (asks.length) trail.appendChild(el("span", "badge", String(asks.length)));
-						trail.appendChild(a.agent === S.current ? icon("check", "check") : icon("chev-right", "trail"));
-						const where = several() ? machineName(a.agent) : "";
-						row(g, {
-							lead: el("span", `lead dot ${a.status}`),
-							title: a.name,
-							sub: [where, a.task || shortPath(a.cwd)].filter(Boolean).join(" · "),
-							extra,
-							trail,
-							cls: a.agent === S.current ? "current" : "",
-							label: `${a.name}${where ? ` on ${where}` : ""}, ${name.toLowerCase()}${a.task ? `: ${a.task}` : ""}`,
-							onclick: () => {
-								closeSheet();
-								openAgent(a.agent);
-							},
-						});
-					}
-				}
-				// A computer that can't be reached says so, instead of its sessions silently vanishing.
-				const away = fleet.machines.filter((m) => m.state !== "online" && m.state !== "connecting");
-				if (away.length) {
-					section(body, "Offline", away.length);
-					const g = group(body);
-					for (const m of away) row(g, { lead: el("span", "lead dot gone"), title: m.name || "Computer", sub: awayLine(m), cls: "plain", onclick: () => machineSheet(m.id) });
-				}
-				if (all.some((a) => a.herdr)) {
-					const add = el("button", "btn");
-					add.append(icon("plus"), "New session");
-					add.onclick = () => newSessionSheet();
-					body.appendChild(add);
-				}
+				const gr = group(body);
+				if (canPin(g.machine))
+					row(gr, {
+						lead: "pin",
+						title: pinned ? "Unpin folder" : "Pin folder",
+						sub: pinned ? "It goes back to its place in the list" : "It stays at the top, also when no session runs there",
+						onclick: () => {
+							closeSheet();
+							pinFolder(g.machine, g.cwd, !pinned);
+						},
+					});
+				if (herdrOn(g.machine)) row(gr, { lead: "plus", title: "New session here", sub: "Starts pi in a new herdr tab", onclick: () => newSessionSheet(g.machine, g.cwd) });
+				const folded = S.collapsed.has(g.key);
+				row(gr, {
+					lead: "chev-down",
+					title: folded ? "Show its sessions" : "Fold this folder",
+					onclick: () => {
+						closeSheet();
+						if (folded) S.collapsed.delete(g.key);
+						else S.collapsed.add(g.key);
+						store.set(COLLAPSED_KEY, [...S.collapsed]);
+						renderSessions();
+					},
+				});
+				if (!canPin(g.machine)) body.appendChild(el("p", "note", `Update pi-mobile on ${fleet.get(g.machine)?.name || "this computer"} to pin folders.`));
 			},
-			{ title: "Sessions", subtitle: several() ? `On ${fleet.machines.length} computers` : `On ${S.device?.host || "your computer"}` },
+			{ title: g.label, subtitle: folderWhere(g) },
 		);
 	}
 
-	/** Starts pi in a herdr tab on a computer: pick it (if several run herdr), a folder, and maybe a first prompt. */
-	function newSessionSheet(machineId) {
+	/** A conversation's actions (long press on its row): open it, pin it or its folder. One that stopped can only be unpinned. */
+	function conversationSheet(g, r) {
+		const a = r.kind === "live" ? S.agents.get(r.agent) : null;
+		const machine = g.machine;
+		const pinned = a ? isSessionPinned(machine, a.sessionId) : true;
+		const folderPinned = isFolderPinned(machine, g.cwd);
+		openSheet(
+			(body) => {
+				if (!a) body.appendChild(el("p", "note", "This conversation isn't running. Open pi in this folder and use /resume to continue it."));
+				const gr = group(body);
+				if (a && a.agent !== S.current)
+					row(gr, {
+						lead: "chev-right",
+						title: "Open",
+						onclick: () => {
+							closeSheet();
+							openAgent(a.agent);
+						},
+					});
+				if (canPin(machine)) {
+					row(gr, {
+						lead: "pin",
+						title: pinned ? "Unpin conversation" : "Pin conversation",
+						sub: pinned ? undefined : `At the top of ${g.label}, also after it stops`,
+						onclick: () => {
+							closeSheet();
+							pinConversation(a ? a.agent : { machine, id: r.sessionId }, !pinned);
+						},
+					});
+					if (a)
+						row(gr, {
+							lead: "folder",
+							title: folderPinned ? `Unpin folder ${g.label}` : `Pin folder ${g.label}`,
+							onclick: () => {
+								closeSheet();
+								pinFolder(machine, g.cwd, !folderPinned);
+							},
+						});
+				} else body.appendChild(el("p", "note", `Update pi-mobile on ${fleet.get(machine)?.name || "this computer"} to pin conversations.`));
+			},
+			{ title: r.title, subtitle: folderWhere(g) },
+		);
+	}
+
+	// ── the drawer ─────────────────────────────────────────────────────────────────
+	/** The menu button and the session name open the list: a drawer on a phone; on a wide screen it is already there. */
+	function openSessions() {
+		if (!S.device) return;
+		if (wideScreen.matches) {
+			renderSessions({ fresh: true });
+			($("sidePanel").querySelector(".row.current") || $("sideTitle")).focus({ preventScroll: false });
+			return;
+		}
+		openDrawer();
+	}
+
+	function openDrawer() {
+		if (drawerOpen() || wideScreen.matches) return;
+		const panel = $("sidePanel");
+		drawerOpener = document.activeElement;
+		panel.classList.add("open");
+		panel.setAttribute("role", "dialog");
+		panel.setAttribute("aria-modal", "true");
+		$("sideScrim").hidden = false;
+		$("navBtn").setAttribute("aria-expanded", "true");
+		// Everything behind the drawer is out of reach, for taps and for the keyboard and screen readers.
+		$("app").inert = true;
+		renderSessions({ fresh: true });
+		const first = panel.querySelector(".row.current") || panel.querySelector(".row, .folder-toggle, .btn") || $("sideTitle");
+		first.focus({ preventScroll: true });
+		first.scrollIntoView?.({ block: "nearest" });
+	}
+
+	function closeDrawer({ restore = true } = {}) {
+		const panel = $("sidePanel");
+		if (!panel.classList.contains("open")) return;
+		panel.classList.remove("open");
+		panel.removeAttribute("role");
+		panel.removeAttribute("aria-modal");
+		$("sideScrim").hidden = true;
+		$("navBtn").setAttribute("aria-expanded", "false");
+		$("app").inert = false;
+		if (restore) drawerOpener?.focus?.({ preventScroll: true });
+		drawerOpener = null;
+	}
+
+	/** A swipe to the left closes the drawer; one from the left edge opens it, where Back doesn't own that edge. */
+	function watchDrawerSwipes() {
+		const panel = $("sidePanel");
+		let from = null;
+		panel.addEventListener("touchstart", (e) => (from = drawerOpen() && e.touches.length === 1 ? [e.touches[0].clientX, e.touches[0].clientY] : null), { passive: true });
+		panel.addEventListener(
+			"touchmove",
+			(e) => {
+				if (!from) return;
+				const dx = e.touches[0].clientX - from[0];
+				const dy = e.touches[0].clientY - from[1];
+				if (dx < -60 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+					from = null;
+					closeDrawer();
+				}
+			},
+			{ passive: true },
+		);
+		// In Safari the left edge means Back; the Home Screen app and the native apps leave it free.
+		const standalone = () => !!window.PiNative || navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
+		let edge = null;
+		document.addEventListener(
+			"touchstart",
+			(e) => {
+				const t = e.touches[0];
+				edge = e.touches.length === 1 && t.clientX <= 16 && standalone() && S.device && !drawerOpen() && !wideScreen.matches && $("sheet").hidden && $("voice").hidden ? [t.clientX, t.clientY] : null;
+			},
+			{ passive: true },
+		);
+		document.addEventListener(
+			"touchmove",
+			(e) => {
+				if (!edge) return;
+				const dx = e.touches[0].clientX - edge[0];
+				const dy = e.touches[0].clientY - edge[1];
+				if (dx > 50 && dx > Math.abs(dy) * 1.5) {
+					edge = null;
+					openDrawer();
+				}
+			},
+			{ passive: true },
+		);
+	}
+
+	/** The list as a sheet: voice mode covers the screen, so it opens this instead of the drawer. */
+	function sessionsSheet() {
+		openSheet(
+			(body) => {
+				const box = el("div", "sheet-sessions");
+				body.appendChild(box);
+				sessionTree(box, {
+					onPick: (agent) => {
+						closeSheet();
+						openAgent(agent);
+					},
+				});
+			},
+			{ title: "Sessions", subtitle: listSubtitle() },
+		);
+	}
+
+	/**
+	 * Starts pi in a herdr tab on a computer: pick it (if several run herdr), a folder, and maybe a first prompt.
+	 * `cwd`: the folder to offer first ("New session here" on a folder).
+	 */
+	function newSessionSheet(machineId, cwd) {
 		// One session per computer that runs herdr carries the request there.
 		const starters = new Map();
 		for (const a of S.agents.values()) if (a.herdr && !starters.has(fleet.machineOf(a.agent))) starters.set(fleet.machineOf(a.agent), a.agent);
@@ -1768,7 +2212,7 @@
 				body.appendChild(seg);
 			}
 			const folder = el("input");
-			folder.value = (fleet.machineOf(S.current) === target && S.agents.get(S.current)?.cwd) || folders[0] || "";
+			folder.value = (cwd && target === machineId && cwd) || (fleet.machineOf(S.current) === target && S.agents.get(S.current)?.cwd) || folders[0] || "";
 			folder.placeholder = "/path/to/project";
 			folder.setAttribute("list", "folders");
 			const list = el("datalist");
@@ -1876,6 +2320,33 @@
 				}, "", "plus", "In the same terminal, like /new");
 				add("Resume a session", resumeSheet, "", "folder", "An earlier session of this project");
 				add("Fork from a message", forkSheet, "", "copy", "A new session from an earlier prompt");
+				// Pins for the open session: the same as a long press on its row in the list.
+				const where = fleet.machineOf(S.current);
+				if (info && canPin(where)) {
+					const convPinned = isSessionPinned(where, info.sessionId);
+					const folderPinned = isFolderPinned(where, info.cwd);
+					const folder = PS.baseName(info.cwd);
+					add(
+						convPinned ? "Unpin this conversation" : "Pin this conversation",
+						() => {
+							closeSheet();
+							pinConversation(info.agent, !convPinned);
+						},
+						"",
+						"pin",
+						convPinned ? undefined : `At the top of ${folder}, also after it stops`,
+					);
+					add(
+						folderPinned ? "Unpin this folder" : "Pin this folder",
+						() => {
+							closeSheet();
+							pinFolder(where, info.cwd, !folderPinned);
+						},
+						"",
+						"folder",
+						folderPinned ? undefined : `Keep ${folder} at the top of the list`,
+					);
+				}
 				add("Compact context", async () => {
 					closeSheet();
 					try {
@@ -2055,6 +2526,12 @@
 		const others = sortedAgents().filter((a) => a.agent !== S.current && urgency(a) === 0);
 		const pill = $("attention");
 		$("onboard").classList.toggle("deferred", others.length > 0);
+		// The menu button counts the other sessions that need you; the list itself shows which.
+		const badge = $("navBadge");
+		badge.textContent = String(others.length);
+		badge.hidden = !others.length;
+		$("navBtn").setAttribute("aria-label", others.length ? `Sessions, ${others.length} other${others.length > 1 ? "s" : ""} need${others.length > 1 ? "" : "s"} you` : "Sessions");
+		scheduleSessions();
 		if (!others.length) {
 			pill.hidden = true;
 			return;
@@ -2068,7 +2545,7 @@
 		text.append(others.length > 1 ? `${others.length} sessions need you · ` : where, b, ` ${what}`);
 		pill.replaceChildren(icon("alert"), text, icon("chev-right", "chev"));
 		pill.setAttribute("aria-label", others.length === 1 ? `${first.name} ${what}. Open` : `${others.length} sessions need you. Show them`);
-		pill.onclick = () => (others.length === 1 ? openAgent(first.agent) : sessionsSheet());
+		pill.onclick = () => (others.length === 1 ? openAgent(first.agent) : openSessions());
 		pill.hidden = false;
 	}
 
@@ -2642,6 +3119,7 @@
 	}
 
 	function openAgent(agent) {
+		closeDrawer();
 		if (!agent || agent === S.current) return;
 		S.current = agent;
 		store.set(AGENT_KEY, agent);
@@ -2673,7 +3151,16 @@
 		// The composer grows and shrinks (working bar, dictation, attachments); floating controls follow it.
 		const composer = $("composer");
 		new ResizeObserver(() => document.documentElement.style.setProperty("--composer-h", `${composer.offsetHeight || 0}px`)).observe(composer);
-		$("sessionBtn").onclick = () => S.device && sessionsSheet();
+		$("sessionBtn").onclick = openSessions;
+		$("navBtn").onclick = openSessions;
+		$("sideClose").onclick = () => closeDrawer();
+		$("sideScrim").onclick = () => closeDrawer();
+		// Wider than a phone: the drawer becomes the sidebar, always there.
+		wideScreen.addEventListener("change", () => {
+			closeDrawer({ restore: false });
+			renderSessions({ fresh: true });
+		});
+		watchDrawerSwipes();
 		$("modelBtn").onclick = modelSheet;
 		$("menuBtn").onclick = () => {
 			if (!S.device) return;
@@ -2725,6 +3212,7 @@
 				return;
 			}
 			if (e.key === "Escape" && !$("sheet").hidden) closeSheet();
+			else if (e.key === "Escape" && drawerOpen()) closeDrawer();
 		});
 		const input = $("input");
 		input.addEventListener("input", () => {
