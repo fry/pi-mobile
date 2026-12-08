@@ -64,7 +64,8 @@ test("pairing, encrypted rpc, routing to the linked pi, and streaming with repla
 		const h = await phone.rpc("hub");
 		assert.deepEqual(h.agents.map((a: AgentInfo) => a.agent), ["A"]);
 		assert.equal(h.protocol, PROTOCOL);
-		assert.deepEqual(h.features, ["voice", "voiceSession", "speak", "voices", "learn", "machines", "gzip", "focusCall", "leanSnapshot"]);
+		assert.deepEqual(h.features, ["voice", "voiceSession", "speak", "voices", "learn", "machines", "gzip", "focusCall", "leanSnapshot", "pins"]);
+		assert.deepEqual(h.pins, { folders: [], sessions: [] });
 		assert.deepEqual(await phone.rpc("agent", { agent: "A", m: "snapshot", p: { limit: 5 } }), { echoed: "snapshot" });
 		assert.deepEqual(calls.at(-1).p, { limit: 5, _device: { id: phone.d, name: "test phone" } });
 		await assert.rejects(phone.rpc("agent", { agent: "A", m: "fail" }), /boom/);
@@ -283,6 +284,88 @@ test("ten sessions: one pairing sees all; detailed events flow only for the focu
 		for (const l of links) l.stop();
 		hub.close();
 	}
+});
+
+test("pins: every paired phone shares them, they outlive the hub, and a pinned conversation keeps its last title", async () => {
+	const port = await freePort();
+	const dir = tmp();
+	const devices = new DeviceStore(dir);
+	let hub = new Hub({ config: { port, enabled: false }, secret: SECRET, devices });
+	await hub.listen();
+	let api: AgentInfo = { ...info("A"), sessionId: "conv-1", name: "api", task: "Fix the totals", cwd: "/w/api" };
+	const link = new HubLink({ config: () => ({ port, enabled: false }), secret: SECRET, info: () => api, onRequest: () => null });
+	link.start();
+	try {
+		await until(() => link.linked);
+		const [one, two] = [new Phone(), new Phone()];
+		await one.pair(hub.createPairing().links[0].url, "one");
+		await two.pair(hub.createPairing().links[0].url, "two");
+		await one.stream();
+		await two.stream();
+
+		// A folder: trailing slashes go; pinning twice keeps one pin; the other phone hears it.
+		let pins = await one.rpc("pin", { kind: "folder", key: "/w/web/", on: true });
+		assert.deepEqual(pins.folders.map((f: any) => f.cwd), ["/w/web"]);
+		pins = await one.rpc("pin", { kind: "folder", key: "/w/web", on: true });
+		assert.equal(pins.folders.length, 1);
+		const heard = await two.waitFor((e) => e.type === "pins");
+		assert.deepEqual(heard.pins.folders.map((f: any) => f.cwd), ["/w/web"]);
+		assert.equal(heard.agent, undefined, "pins are the computer's, not one session's");
+
+		// A running conversation names itself, whatever the phone sends.
+		pins = await two.rpc("pin", { kind: "session", key: "conv-1", on: true, cwd: "/elsewhere", title: "from the phone" });
+		assert.deepEqual(pins.sessions.map((s: any) => [s.id, s.cwd, s.title]), [["conv-1", "/w/api", "Fix the totals"]]);
+		// One that doesn't run here takes the phone's folder and title.
+		pins = await two.rpc("pin", { kind: "session", key: "conv-0", on: true, cwd: "/w/api", title: "Speed up the nightly build" });
+		assert.deepEqual(pins.sessions.map((s: any) => s.title), ["Fix the totals", "Speed up the nightly build"]);
+
+		// The conversation is renamed in the terminal: the pin keeps the new title, and phones hear it.
+		one.events = [];
+		api = { ...api, name: "totals" };
+		link.send({ t: "ev", ev: { type: "info", info: api, n: 1 } });
+		const renamed = await one.waitFor((e) => e.type === "pins" && e.pins.sessions[0]?.title !== "Fix the totals");
+		assert.equal(renamed.pins.sessions[0].title, "totals");
+
+		// Bad input is refused and changes nothing.
+		await assert.rejects(one.rpc("pin", { kind: "folder", key: "relative/path", on: true }), /invalid folder/);
+		await assert.rejects(one.rpc("pin", { kind: "folder", key: "/a\nb", on: true }), /invalid folder/);
+		await assert.rejects(one.rpc("pin", { kind: "folder", key: `/${"x".repeat(2000)}`, on: true }), /invalid folder/);
+		await assert.rejects(one.rpc("pin", { kind: "session", key: "", on: true, cwd: "/w" }), /invalid conversation/);
+		await assert.rejects(one.rpc("pin", { kind: "session", key: "conv-9", on: true }), /invalid folder/);
+		await assert.rejects(one.rpc("pin", { kind: "tab", key: "/w", on: true }), /invalid pin/);
+		await assert.rejects(one.rpc("pin", { kind: "folder", key: "/w" }), /invalid pin/);
+
+		// Unpin.
+		pins = await one.rpc("pin", { kind: "session", key: "conv-0", on: false });
+		assert.deepEqual(pins.sessions.map((s: any) => s.id), ["conv-1"]);
+
+		// The next hub (another pi process) starts from the same pins.
+		one.close();
+		two.close();
+		hub.close();
+		hub = new Hub({ config: { port, enabled: false }, secret: SECRET, devices });
+		await hub.listen();
+		await until(() => link.linked);
+		// The first request may meet a keep-alive socket of the closed hub.
+		const h = await one.rpc("hub").catch(() => one.rpc("hub"));
+		assert.deepEqual(h.pins.folders.map((f: any) => f.cwd), ["/w/web"]);
+		assert.deepEqual(h.pins.sessions.map((s: any) => [s.id, s.title]), [["conv-1", "totals"]]);
+	} finally {
+		link.stop();
+		hub.close();
+	}
+});
+
+test("pins have limits", async () => {
+	const { PinStore, PIN_LIMITS } = await import("../src/store.ts");
+	const store = new PinStore(tmp());
+	for (let i = 0; i < PIN_LIMITS.folders; i++) store.setFolder(`/f${i}`, true, i);
+	assert.throws(() => store.setFolder("/one-more", true), /50 folders at most/);
+	store.setFolder("/f0", true);
+	assert.equal(store.list().folders[0].at, 0, "pinning again keeps the place");
+	store.setSession({ id: "x", cwd: "/w", title: "a\u0007b".padEnd(400, "c") }, true);
+	assert.equal(store.list().sessions[0].title.length, PIN_LIMITS.title);
+	assert.ok(!/\u0007/.test(store.list().sessions[0].title));
 });
 
 test("devices paired with the removed view-only role are locked out", async () => {

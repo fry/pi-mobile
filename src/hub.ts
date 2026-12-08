@@ -17,8 +17,21 @@ import { codeOnDisk, LOADED_CODE } from "./build.ts";
 import { Channel } from "./channel.ts";
 import { b64u, open, randomId, randomKey, ReplayGuard, seal, sealCompressed, unb64u } from "./crypto.ts";
 import { type Endpoint, LOOPBACK_LABEL, type ServeResult } from "./expose.ts";
-import { type AgentEvent, type AgentInfo, type HubEvent, PROTOCOL } from "./protocol.ts";
-import { type Config, type Device, DeviceStore, type MachineIdentity, machineIdentity, type Offer, OfferStore, PushStore, type Role } from "./store.ts";
+import { type AgentEvent, type AgentInfo, type HubEvent, PROTOCOL, sessionTitle } from "./protocol.ts";
+import {
+	type Config,
+	type Device,
+	DeviceStore,
+	type MachineIdentity,
+	machineIdentity,
+	type Offer,
+	OfferStore,
+	PIN_LIMITS,
+	PinStore,
+	pinPath,
+	PushStore,
+	type Role,
+} from "./store.ts";
 import { type PushSubscriptionJSON, sendPush, type Vapid } from "./webpush.ts";
 import { ApnsClient, apnsConfigured, isApnsToken } from "./apns.ts";
 import { isRelayTarget, RelayClient, relayUrl } from "./relay.ts";
@@ -135,6 +148,8 @@ export interface HubOptions {
 	/** The files served to phones; defaults to the snapshot taken when this code loaded. */
 	web?: WebSnapshot;
 	offers?: OfferStore;
+	/** Pinned folders and conversations (default: `pins.json` beside the devices). */
+	pins?: PinStore;
 	/** This machine (default: `machine.json`). */
 	machine?: MachineIdentity;
 	/** Called when a linked pi asks the hub to restart, e.g. after a port or exposure change. */
@@ -169,6 +184,7 @@ export class Hub {
 	private devices: DeviceStore;
 	private push: PushStore;
 	private offers: OfferStore;
+	private pins: PinStore;
 	/** Offers already announced by a lock-screen notification in this process. */
 	private notified = new Set<string>();
 	private offerTimer?: NodeJS.Timeout;
@@ -199,6 +215,7 @@ export class Hub {
 		this.replay = new ReplayGuard(undefined, join(this.devices.dir, "seen.json"));
 		this.push = opts.push ?? new PushStore();
 		this.offers = opts.offers ?? new OfferStore();
+		this.pins = opts.pins ?? new PinStore(this.devices.dir);
 		this.handler = (req, res) => {
 			this.handle(req, res).catch((e) => {
 				if (!res.headersSent) send(res, 500, { error: String(e?.message ?? e) });
@@ -334,6 +351,7 @@ export class Hub {
 				clearTimeout(this.idleTimer);
 				ch.send({ t: "welcome", hubId: this.id, pid: process.pid, endpoints: this.endpoints(), clients: this.clientSummary(), code: this.opts.code ?? LOADED_CODE });
 				this.publish(agentId, { type: "info", info: msg.info });
+				this.retitlePin(msg.info);
 				if (typeof msg.code === "string") this.maybeHandOver(msg.code);
 			} else if (msg.t === "replacing" && agentId) {
 				const conn = this.agents.get(agentId);
@@ -347,6 +365,7 @@ export class Hub {
 				const conn = this.agents.get(agentId);
 				if (conn && ev.type === "info") conn.info = ev.info;
 				this.publish(agentId, ev);
+				if (ev.type === "info") this.retitlePin(ev.info);
 			}
 		};
 		ch.onRequest = (m, p) => this.agentRequest(m, p);
@@ -501,6 +520,39 @@ export class Hub {
 		c.offered.add(o.id);
 		const { device: _device, ...offer } = o;
 		this.enqueue(c, { type: o.kind === "add" ? "machine_offer" : "machine_removed", offer });
+	}
+
+	// ── pins ─────────────────────────────────────────────────────────────────────────────
+
+	/** `pin { kind: "folder" | "session", key, on, cwd?, title? }`: one pin changes, and every phone hears it. */
+	private pin(p: any): unknown {
+		if (typeof p?.on !== "boolean") throw new Error("invalid pin");
+		if (p.kind === "folder") {
+			const cwd = pinPath(p.key);
+			if (!cwd) throw new Error("invalid folder");
+			return this.pinsChanged(this.pins.setFolder(cwd, p.on));
+		}
+		if (p.kind !== "session") throw new Error("invalid pin");
+		const id = typeof p.key === "string" && p.key.length <= PIN_LIMITS.id && !/[\u0000-\u001f]/.test(p.key) ? p.key : "";
+		if (!id) throw new Error("invalid conversation");
+		if (!p.on) return this.pinsChanged(this.pins.setSession({ id, cwd: "/", title: "" }, false));
+		// A running conversation names itself; the phone's folder and title only stand in for one that doesn't run here now.
+		const live = [...this.agents.values()].find((a) => a.info.sessionId === id)?.info;
+		const cwd = pinPath(live?.cwd) ?? pinPath(p.cwd);
+		if (!cwd) throw new Error("invalid folder");
+		const title = live ? sessionTitle(live) : typeof p.title === "string" ? p.title : "";
+		return this.pinsChanged(this.pins.setSession({ id, cwd, title }, true));
+	}
+
+	private pinsChanged(pins: unknown): unknown {
+		for (const c of this.clients) this.enqueue(c, { type: "pins", pins });
+		return pins;
+	}
+
+	/** A pinned conversation keeps the title it last had, for the phones to show once it no longer runs. */
+	private retitlePin(info: AgentInfo): void {
+		if (!info?.sessionId || !this.pins.list().sessions.some((s) => s.id === info.sessionId)) return;
+		if (this.pins.retitle(info.sessionId, sessionTitle(info))) this.pinsChanged(this.pins.list());
 	}
 
 	// ── events ─────────────────────────────────────────────────────────────────────
@@ -670,7 +722,8 @@ export class Hub {
 					// What this hub can do, so a native app can refuse an incompatible hub with a clear message.
 					// `gzip`: replies and stream batches are compressed for clients that send `z: 1`.
 				// `focusCall`: an `agent` call may carry `focus` (the stream's client id) to focus that session first.
-				features: ["voice", "voiceSession", "speak", "voices", "learn", "machines", "gzip", "focusCall", "leanSnapshot"],
+				// `pins`: folders and conversations pinned on this computer (`pins` below, the `pin` call, the `pins` event).
+				features: ["voice", "voiceSession", "speak", "voices", "learn", "machines", "gzip", "focusCall", "leanSnapshot", "pins"],
 					seq: this.seq,
 					agents: [...this.agents.values()].map((a) => a.info),
 					device: publicDevice(device),
@@ -682,7 +735,10 @@ export class Hub {
 					// App Store app: this hub forwards to a push relay; `relayOn`: this device's relay cap is stored.
 					relay: true,
 					relayOn: this.push.relayEntries().some(([id]) => id === device.id),
+					pins: this.pins.list(),
 				};
+			case "pin":
+				return this.pin(p);
 			case "focus": {
 				for (const c of this.clients) if (c.id === p.client && c.device.id === device.id) c.focus = String(p.agent ?? "") || undefined;
 				return { ok: true };

@@ -57,6 +57,38 @@ export interface Prompt {
 	expiresAt?: number;
 }
 
+/** A folder pinned to the top of the phone's session list, on this computer. */
+export interface FolderPin {
+	cwd: string;
+	/** When it was pinned (ms epoch): pinned folders keep this order. */
+	at: number;
+}
+
+/** A conversation (`sessionId`) pinned in its folder; `title` is what it was last called, for when it no longer runs. */
+export interface SessionPin {
+	id: string;
+	cwd: string;
+	title: string;
+	at: number;
+}
+
+/** Every pin on one computer, shared by all its paired devices (`hub` → `pins`, the `pins` event). */
+export interface Pins {
+	folders: FolderPin[];
+	sessions: SessionPin[];
+}
+
+/**
+ * What a session row is called: its name, unless that is just its folder's name (the default), then its task.
+ * The phone's copy is `sessionTitle` in web/sessions-core.js.
+ */
+export function sessionTitle(info: Pick<AgentInfo, "name" | "task" | "cwd">): string {
+	const name = (info.name ?? "").trim();
+	const folder = (info.cwd ?? "").replace(/\/+$/, "").split("/").filter(Boolean).at(-1) ?? "";
+	if (!name || name === folder) return (info.task ?? "").trim() || name || "pi";
+	return name;
+}
+
 /** Events a bridge publishes; the hub stamps them with `agent` and a hub-wide `seq`. */
 export type AgentEvent =
 	| { type: "info"; info: AgentInfo }

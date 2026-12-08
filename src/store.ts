@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { httpsUrl } from "../bin/https-url.mjs";
 import { b64u, randomKey } from "./crypto.ts";
 import type { ApnsConfig, ApnsToken } from "./apns.ts";
+import type { Pins } from "./protocol.ts";
 import type { RelayTarget } from "./relay.ts";
 import { generateVapid, type PushSubscriptionJSON, type Vapid } from "./webpush.ts";
 
@@ -233,6 +234,92 @@ export class OfferStore {
 		try {
 			unlinkSync(join(this.dir, `${id}.json`));
 		} catch {}
+	}
+}
+
+export const PIN_LIMITS = { folders: 50, sessions: 200, path: 1024, id: 200, title: 200 };
+
+/** A folder path a phone may pin: absolute, bounded, no control characters; without its trailing slashes. */
+export function pinPath(value: unknown): string | undefined {
+	if (typeof value !== "string" || value.length > PIN_LIMITS.path || /[\u0000-\u001f]/.test(value)) return undefined;
+	if (!value.startsWith("/") && !/^[A-Za-z]:[\\/]/.test(value)) return undefined;
+	return value.replace(/[\\/]+$/, "") || value.slice(0, 1);
+}
+
+const pinTitle = (value: unknown): string =>
+	typeof value === "string" ? value.replace(/[\u0000-\u001f]+/g, " ").trim().slice(0, PIN_LIMITS.title) : "";
+
+/**
+ * Folders and conversations pinned to the top of the phones' session lists (`pins.json`), shared by every
+ * device paired with this computer. Only the hub writes it; it is re-read when the file changes, so a hub
+ * that moves to another pi process starts from the same pins.
+ */
+export class PinStore {
+	private readonly path: string;
+	private cache: Pins = { folders: [], sessions: [] };
+	private mtime = -1;
+
+	constructor(dir = stateDir()) {
+		this.path = join(dir, "pins.json");
+	}
+
+	list(): Pins {
+		let m = 0;
+		try {
+			m = statSync(this.path).mtimeMs;
+		} catch {
+			m = 0;
+		}
+		if (m !== this.mtime) {
+			this.mtime = m;
+			const raw = m ? readJson<Partial<Pins>>(this.path, {}) : {};
+			const folders = (Array.isArray(raw.folders) ? raw.folders : [])
+				.map((f) => ({ cwd: pinPath(f?.cwd), at: Number(f?.at) || 0 }))
+				.filter((f): f is { cwd: string; at: number } => !!f.cwd);
+			const sessions = (Array.isArray(raw.sessions) ? raw.sessions : [])
+				.map((s) => ({ id: typeof s?.id === "string" ? s.id : "", cwd: pinPath(s?.cwd), title: pinTitle(s?.title), at: Number(s?.at) || 0 }))
+				.filter((s): s is { id: string; cwd: string; title: string; at: number } => !!s.id && s.id.length <= PIN_LIMITS.id && !!s.cwd);
+			this.cache = { folders: folders.slice(0, PIN_LIMITS.folders), sessions: sessions.slice(0, PIN_LIMITS.sessions) };
+		}
+		return this.cache;
+	}
+
+	/** Pins or unpins a folder; returns the pins after the change. */
+	setFolder(cwd: string, on: boolean, now = Date.now()): Pins {
+		const p = this.list();
+		const rest = p.folders.filter((f) => f.cwd !== cwd);
+		if (on && rest.length === p.folders.length) {
+			if (rest.length >= PIN_LIMITS.folders) throw new Error(`You can pin ${PIN_LIMITS.folders} folders at most`);
+			return this.save({ ...p, folders: [...rest, { cwd, at: now }] });
+		}
+		return on ? p : this.save({ ...p, folders: rest });
+	}
+
+	/** Pins or unpins a conversation; returns the pins after the change. */
+	setSession(pin: { id: string; cwd: string; title: string }, on: boolean, now = Date.now()): Pins {
+		const p = this.list();
+		const old = p.sessions.find((s) => s.id === pin.id);
+		const rest = p.sessions.filter((s) => s.id !== pin.id);
+		if (!on) return old ? this.save({ ...p, sessions: rest }) : p;
+		if (old) return old.title === pin.title || !pin.title ? p : this.save({ ...p, sessions: p.sessions.map((s) => (s === old ? { ...s, title: pin.title } : s)) });
+		if (rest.length >= PIN_LIMITS.sessions) throw new Error(`You can pin ${PIN_LIMITS.sessions} conversations at most`);
+		return this.save({ ...p, sessions: [...rest, { id: pin.id, cwd: pin.cwd, title: pinTitle(pin.title), at: now }] });
+	}
+
+	/** A pinned conversation got a new name or task: keep it, for when it no longer runs. True when it changed. */
+	retitle(id: string, title: string): boolean {
+		const t = pinTitle(title);
+		const p = this.list();
+		if (!t || !p.sessions.some((s) => s.id === id && s.title !== t)) return false;
+		this.save({ ...p, sessions: p.sessions.map((s) => (s.id === id ? { ...s, title: t } : s)) });
+		return true;
+	}
+
+	private save(pins: Pins): Pins {
+		writePrivate(this.path, `${JSON.stringify(pins, null, 2)}\n`);
+		this.cache = pins;
+		this.mtime = statSync(this.path).mtimeMs;
+		return pins;
 	}
 }
 
