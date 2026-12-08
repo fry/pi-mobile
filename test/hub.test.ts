@@ -593,6 +593,15 @@ test("a pi with current code takes the hub from a hub that predates handover (no
 		await until(() => restarted && !!processHub() && l.linked, 5000);
 		assert.notEqual(processHub(), old, "this pi hosts the next hub");
 		assert.equal(processHub()!.port, port);
+
+		// /remote restart: every pi races for the port, and a pi from before handover wins it. This pi takes it again.
+		let again = false;
+		closeProcessHub();
+		// Like a hub from before handover: no code in its welcome, and it never hands itself over.
+		const old2 = new Hub({ config: { port, enabled: false }, secret: SECRET, devices: new DeviceStore(tmp()), code: "", codeOnDisk: () => "never", onRestart: () => ((again = true), old2.close()) });
+		await old2.listen();
+		await until(() => again && !!processHub() && l.linked, 8000);
+		assert.equal(processHub()!.port, port, "this pi hosts the hub again");
 	} finally {
 		l.stop();
 		closeProcessHub();

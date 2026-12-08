@@ -108,24 +108,31 @@ export class HubLink {
 		if (this.linked) this.ch?.send(msg);
 	}
 
-	private tookOver = false;
+	private takingOver = false;
 
 	/**
 	 * Asks a hub with old code to restart, then binds its port as soon as it is free: the old pi processes
-	 * retry after 200 ms or more, so this pi hosts the next hub. Once per link.
+	 * retry after 200 ms or more, so this pi hosts the next hub. Again each time this pi links to such a hub:
+	 * after `/remote restart` every pi races for the port, and one with code from before handover may win
+	 * (it doesn't wait for newer code). Only a hub without code starts it, and such a pi never takes over, so
+	 * the hub can't go back and forth.
 	 */
 	private async takeOver(): Promise<void> {
-		if (this.tookOver) return;
-		this.tookOver = true;
-		await this.request("restart").catch(() => {});
-		const end = Date.now() + TAKEOVER_MS;
-		while (!this.stopped && Date.now() < end) {
-			try {
-				if (await hostHub(this.opts.config(), this.opts.secret)) return;
-			} catch {
-				return;
+		if (this.takingOver) return;
+		this.takingOver = true;
+		try {
+			await this.request("restart").catch(() => {});
+			const end = Date.now() + TAKEOVER_MS;
+			while (!this.stopped && Date.now() < end) {
+				try {
+					if (await hostHub(this.opts.config(), this.opts.secret)) return;
+				} catch {
+					return;
+				}
+				await new Promise((r) => setTimeout(r, 20));
 			}
-			await new Promise((r) => setTimeout(r, 20));
+		} finally {
+			this.takingOver = false;
 		}
 	}
 
