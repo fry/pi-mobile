@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
+import { askUserQuestion, eventBus } from "./fixtures/ask-question.ts";
 import { freePort, Phone, until } from "./phone.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "remote-ext-"));
@@ -72,7 +73,9 @@ function host() {
 		abort: () => sent.push({ abort: true }),
 		compact: (o: any) => sent.push({ compact: o ?? {} }),
 	};
+	const events = eventBus();
 	const pi: any = {
+		events,
 		on: (name: string, fn: Handler) => handlers.set(name, [...(handlers.get(name) ?? []), fn]),
 		registerFlag: () => {},
 		getFlag: (n: string) => n === "remote",
@@ -93,7 +96,7 @@ function host() {
 		for (const fn of handlers.get(name) ?? []) results.push(await fn({ type: name, ...event }, ctx));
 		return results;
 	};
-	return { fire, ctx, sent, commands, statuses, notes, localDialogs, thinking: () => thinking, setIdle: (v: boolean) => (idle = v) };
+	return { fire, ctx, events, sent, commands, statuses, notes, localDialogs, thinking: () => thinking, setIdle: (v: boolean) => (idle = v) };
 }
 
 let h: ReturnType<typeof host>;
@@ -353,6 +356,48 @@ test("answering in the terminal closes the phone's prompt; selects validate opti
 	h.localDialogs.at(-1)!.resolve("b");
 	assert.equal(await choice, "b");
 	assert.equal((await phone.waitFor((e) => e.type === "prompt_end")).by, "terminal");
+});
+
+test("ask_user_question is a form on the phone: previews, checked answers, the terminal dialog not reported as terminal-only", async () => {
+	phone.events = [];
+	const ask = askUserQuestion(h.events);
+	const questions = [
+		{ header: "DB", question: "Which database?", options: [{ label: "Postgres", description: "a server", preview: "select 1;" }, { label: "SQLite", description: "a file" }] },
+		{ header: "Extras", question: "What else?", multiSelect: true, options: [{ label: "Cache", description: "" }, { label: "Queue", description: "" }] },
+	];
+	await h.fire("tool_execution_start", { toolCallId: "ask1", toolName: "ask_user_question", args: { questions } });
+	const q = ask.ask("ask1", questions);
+	// The package's dialog is a custom TUI component; pi reports it right after the prompt event.
+	await h.fire("ui_prompt_start", { reason: "ui_prompt", kind: "custom" });
+	const { prompt } = await phone.waitFor((e) => e.type === "prompt");
+	assert.equal(prompt.kind, "form");
+	assert.equal(prompt.title, "2 questions: DB, Extras");
+	assert.equal(prompt.questions[0].options[0].preview, "select 1;");
+	await phone.waitFor((e) => e.type === "info" && e.info.status === "waiting");
+	await assert.rejects(call("answer", { id: prompt.id, value: "yes" }), /expected answers/);
+	await assert.rejects(call("answer", { id: prompt.id, value: { answers: [{ questionIndex: 0, optionIndexes: [0, 1] }, { questionIndex: 1, text: "x" }] } }), /takes one answer/);
+	await call("answer", { id: prompt.id, value: { answers: [{ questionIndex: 0, optionIndexes: [1] }, { questionIndex: 1, optionIndexes: [0], text: "Mail" }], globalNote: "thanks" } });
+	assert.deepEqual((await q.answered).answers, [{ questionIndex: 0, optionIndexes: [1] }, { questionIndex: 1, optionIndexes: [0], text: "Mail" }]);
+	assert.equal((await phone.waitFor((e) => e.type === "prompt_end")).by, "remote");
+	await h.fire("ui_prompt_end", { reason: "ui_prompt", kind: "custom" });
+	await h.fire("tool_execution_end", { toolCallId: "ask1", toolName: "ask_user_question", isError: false });
+	await phone.waitFor((e) => e.type === "info" && e.info.status !== "waiting");
+	assert.equal(phone.events.filter((e) => e.type === "notice" && /in the terminal/.test(e.text)).length, 0, "no 'waiting in the terminal'");
+
+	// Answered in the terminal: the form closes.
+	phone.events = [];
+	const q2 = ask.ask("ask2", questions.slice(0, 1));
+	const p2 = await phone.waitFor((e) => e.type === "prompt");
+	assert.equal(p2.prompt.title, "Which database?");
+	q2.answerInTerminal();
+	assert.equal((await phone.waitFor((e) => e.type === "prompt_end" && e.id === p2.prompt.id)).by, "terminal");
+	await assert.rejects(call("answer", { id: p2.prompt.id, value: { cancel: true } }), /already answered/);
+
+	// Other custom dialogs still mark the session as waiting in the terminal.
+	phone.events = [];
+	await h.fire("ui_prompt_start", { reason: "ui_prompt", kind: "custom", title: "Pick a color" });
+	assert.match((await phone.waitFor((e) => e.type === "notice")).text, /Waiting for input in the terminal: Pick a color/);
+	await h.fire("ui_prompt_end", { reason: "ui_prompt", kind: "custom", title: "Pick a color" });
 });
 
 test("voice: status by ear, spoken brief, and the agent knows its user is listening", async () => {

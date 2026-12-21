@@ -4,7 +4,7 @@
 //   node --experimental-strip-types test/ui/fixture.ts [port]
 //
 // Control it on stdin: `work` starts a streaming turn with a running tool, `ask` opens a confirm
-// dialog, `pick` a select, `done` finishes the turn, `quiet` empties the second session.
+// dialog, `pick` a select, `form` a questionnaire (ask_user_question), `done` finishes the turn, `quiet` empties the second session.
 // Composer dictation longer than a chunk becomes a draft through the real drafting engine with a
 // scripted recogniser and models (set `window.PiDraftDebug = { minMs: 1500, maxMs: 2500 }` in the
 // page for short chunks). `lose` makes the computer lose every open draft (as when pi restarts).
@@ -398,6 +398,39 @@ createInterface({ input: process.stdin }).on("line", async (line) => {
 		prompts.set("f-api", [p]);
 		emit(api, { type: "prompt", prompt: p });
 	}
+	if (cmd === "form") {
+		// ask_user_question: two questions, one with previews, one multi-select.
+		const p = {
+			id: `pf${Date.now()}`,
+			kind: "form",
+			title: "2 questions: Rounding, Checks",
+			questions: [
+				{
+					header: "Rounding",
+					question: "How should the report round the totals?",
+					multiSelect: false,
+					options: [
+						{ label: "Half up (Recommended)", description: "What the finance team uses in their spreadsheets.", preview: "```python\nround_half_up(12.345, 2)  # 12.35\n```" },
+						{ label: "Banker's rounding", description: "Python's default: halves go to the even cent." },
+						{ label: "Truncate", description: "Drop everything after the cent." },
+					],
+				},
+				{
+					header: "Checks",
+					question: "Which checks should run before the PR?",
+					multiSelect: true,
+					options: [
+						{ label: "Unit tests", description: "pytest, about 40 s." },
+						{ label: "Type check", description: "mypy on src/." },
+						{ label: "Golden reports", description: "Compare 12 reports with last month's." },
+					],
+				},
+			],
+		};
+		for (const o of prompts.get("f-api") ?? []) emit(api, { type: "prompt_end", id: o.id, by: "remote" });
+		prompts.set("f-api", [p]);
+		emit(api, { type: "prompt", prompt: p });
+	}
 	if (cmd === "done") {
 		emit(api, { type: "tool_end", id: "t9", isError: false });
 		emit(api, { type: "item", item: { k: "tool", id: "t9", name: "bash", output: "https://github.com/acme/api/pull/918", isError: false, truncated: false, ts: Date.now() } });
@@ -430,4 +463,4 @@ createInterface({ input: process.stdin }).on("line", async (line) => {
 const links = hub.createPairing().links;
 console.log(`pi-mobile UI fixture on port ${port}. Pair:`);
 for (const l of links) console.log(`  ${l.label}: ${l.url}`);
-console.log("stdin: work | ask | pick | done | quiet | lose | drop | new | pair | box | box again | box off | box on");
+console.log("stdin: work | ask | pick | form | done | quiet | lose | drop | new | pair | box | box again | box off | box on");

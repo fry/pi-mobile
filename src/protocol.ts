@@ -45,7 +45,8 @@ export type Item =
 	| { k: "custom"; id: string; customType: string; text: string; ts: number }
 	| { k: "summary"; id: string; kind: "compaction" | "branch"; text: string; ts: number };
 
-export type PromptKind = "select" | "confirm" | "input";
+/** `form`: a questionnaire (ask_user_question) with `questions`, answered with a `FormAnswer`. */
+export type PromptKind = "select" | "confirm" | "input" | "form";
 
 export interface Prompt {
 	id: string;
@@ -55,6 +56,32 @@ export interface Prompt {
 	options?: string[];
 	placeholder?: string;
 	expiresAt?: number;
+	questions?: FormQuestion[];
+}
+
+/** One question of a `form`: pick one option (or several with `multiSelect`), or type an answer. */
+export interface FormQuestion {
+	/** A short tag for the question ("Auth method"). */
+	header: string;
+	question: string;
+	multiSelect: boolean;
+	/** `preview`: Markdown to compare options by (a mockup, code, a config). */
+	options: { label: string; description: string; preview?: string }[];
+}
+
+/** One question's answer: option indexes, typed text (single-select: one of the two), and a note. */
+export interface FormAnswerEntry {
+	questionIndex: number;
+	optionIndexes?: number[];
+	text?: string;
+	notes?: string;
+}
+
+/** The answer to a `form`: every question answered, or `cancel` (you declined). */
+export interface FormAnswer {
+	answers?: FormAnswerEntry[];
+	globalNote?: string;
+	cancel?: boolean;
 }
 
 /** A folder pinned to the top of the phone's session list, on this computer. */

@@ -73,7 +73,8 @@ function activeBridge(): Bridge | undefined {
 
 interface OpenPrompt {
 	prompt: Prompt;
-	answer: (value: unknown) => void;
+	/** Rejects when the answer is not taken (a form's answer is checked by the extension that asked). */
+	answer: (value: unknown) => void | Promise<void>;
 }
 
 interface RunningTool {
@@ -91,6 +92,8 @@ export class Bridge {
 	private status: Status = "idle";
 	private prompts = new Map<string, OpenPrompt>();
 	private terminalPrompt = 0;
+	/** Custom dialogs open while a form answers them on the phone (ask_user_question): not terminal-only. */
+	private coveredCustom = 0;
 	private streamKey?: string;
 	private partial: unknown;
 	private streamBuf = new Map<string, { i: number; kind: "text" | "thinking" | "tool"; delta: string; name?: string }>();
@@ -355,6 +358,15 @@ export class Bridge {
 	terminalPromptChanged(delta: 1 | -1, kind: string, title?: string): void {
 		// select/confirm/input are mirrored as answerable prompts; others only mark the session as waiting.
 		if (kind === "select" || kind === "confirm" || kind === "input") return;
+		// ask_user_question's dialog is a custom one; its form opens on the phone just before it shows.
+		if (kind === "custom" && delta > 0 && [...this.prompts.values()].some((o) => o.prompt.kind === "form")) {
+			this.coveredCustom++;
+			return;
+		}
+		if (kind === "custom" && delta < 0 && this.coveredCustom > 0) {
+			this.coveredCustom--;
+			return;
+		}
 		this.terminalPrompt = Math.max(0, this.terminalPrompt + delta);
 		if (delta > 0) {
 			this.emit({ type: "notice", level: "warning", text: `Waiting for input in the terminal${title ? `: ${title}` : ""}` });
@@ -369,7 +381,7 @@ export class Bridge {
 
 	// ── remote dialogs ─────────────────────────────────────────────────────────────
 
-	openPrompt(prompt: Prompt, answer: (value: unknown) => void): void {
+	openPrompt(prompt: Prompt, answer: (value: unknown) => void | Promise<void>): void {
 		this.prompts.set(prompt.id, { prompt, answer });
 		this.emit({ type: "prompt", prompt });
 		this.attention("asks", prompt.title, true);
@@ -382,7 +394,7 @@ export class Bridge {
 		this.pushInfo();
 	}
 
-	private answer(id: string, value: unknown): { ok: true } {
+	private async answer(id: string, value: unknown): Promise<{ ok: true }> {
 		const open = this.prompts.get(id);
 		if (!open) throw new Error("that question was already answered");
 		const p = open.prompt;
@@ -390,7 +402,8 @@ export class Bridge {
 			throw new Error("not one of the options");
 		if (p.kind === "confirm" && typeof value !== "boolean") throw new Error("expected yes or no");
 		if (p.kind === "input" && value !== undefined && typeof value !== "string") throw new Error("expected text");
-		open.answer(value);
+		if (p.kind === "form" && (typeof value !== "object" || value === null)) throw new Error("expected answers");
+		await open.answer(value);
 		return { ok: true };
 	}
 

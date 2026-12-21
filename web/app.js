@@ -1277,11 +1277,13 @@
 		const map = S.prompts.get(S.current) || new Map();
 		if (endEv && answered.has(endEv.id)) answered.delete(endEv.id);
 		else if (endEv && endEv.by === "terminal") toast("Answered in the terminal");
+		if (endEv) forms.delete(endEv.id);
 		box.replaceChildren(...[...map.values()].map(promptNode));
 		updateComposer();
 	}
 
 	function promptNode(p) {
+		if (p.kind === "form" && p.questions?.length) return formNode(p);
 		const card = el("div", "prompt");
 		card.setAttribute("role", "group");
 		card.setAttribute("aria-label", `pi asks: ${p.title}`);
@@ -1320,6 +1322,9 @@
 			const cancel = el("button", "ghost", "Cancel");
 			cancel.onclick = () => answer(undefined);
 			act.appendChild(cancel);
+		} else if (p.kind !== "input") {
+			// A kind this app doesn't know yet (pi-mobile on the computer is newer).
+			card.appendChild(el("div", "qhint", "Answer this one in the terminal."));
 		} else {
 			const input = el("input");
 			input.placeholder = p.placeholder || "";
@@ -1347,6 +1352,257 @@
 			tick();
 		}
 		card.appendChild(foot);
+		return card;
+	}
+
+	/** What you picked and typed in each open form (`form` prompts), by prompt id: it outlives redraws. */
+	const forms = new Map();
+
+	/**
+	 * A questionnaire (ask_user_question): one step per question, then a review when there are several.
+	 * A single-select answer moves on by itself; the only question of a form sends with that tap.
+	 */
+	function formNode(p) {
+		const qs = p.questions;
+		const many = qs.length > 1;
+		if (!forms.has(p.id))
+			forms.set(p.id, {
+				step: 0,
+				picks: qs.map(() => []),
+				text: qs.map(() => ""),
+				textOpen: qs.map(() => false),
+				notes: qs.map(() => ""),
+				noteOpen: qs.map(() => false),
+				global: "",
+				globalOpen: false,
+			});
+		const st = forms.get(p.id);
+		const card = el("div", "prompt form");
+		card.setAttribute("role", "group");
+		card.setAttribute("aria-label", `pi asks: ${p.title}`);
+		let sending = false;
+
+		const answeredQ = (i) => st.picks[i].length > 0 || st.text[i].trim() !== "";
+		const summary = (i) => {
+			const bits = st.picks[i].map((n) => qs[i].options[n].label);
+			if (st.text[i].trim()) bits.push(`“${st.text[i].trim()}”`);
+			return bits.join(", ");
+		};
+		const value = () => ({
+			answers: qs.map((q, i) => ({
+				questionIndex: i,
+				...(st.picks[i].length ? { optionIndexes: [...st.picks[i]].sort((a, b) => a - b) } : {}),
+				...(st.text[i].trim() ? { text: st.text[i].trim() } : {}),
+				...(st.notes[i].trim() ? { notes: st.notes[i].trim() } : {}),
+			})),
+			...(st.global.trim() ? { globalNote: st.global.trim() } : {}),
+		});
+		const send = async (v) => {
+			if (sending) return;
+			sending = true;
+			card.querySelectorAll("button,textarea").forEach((b) => (b.disabled = true));
+			answered.set(p.id, true);
+			try {
+				await call("answer", { id: p.id, value: v });
+			} catch (e) {
+				answered.delete(p.id);
+				sending = false;
+				toast(e.message, "error");
+				draw();
+			}
+		};
+		const go = (step) => {
+			st.step = step;
+			draw(true);
+		};
+		const next = () => {
+			if (!many) return send(value());
+			const open = qs.findIndex((_q, i) => i > st.step && !answeredQ(i));
+			go(open >= 0 ? open : qs.length);
+		};
+
+		/** A text area that opens from a quiet link: a typed answer or a note. */
+		const textBox = (label, get, set, onInput) => {
+			const f = el("label", "field qfield");
+			const t = el("textarea");
+			t.rows = 2;
+			t.value = get();
+			t.oninput = () => {
+				set(t.value);
+				onInput?.();
+			};
+			f.append(el("span", "", label), t);
+			return { f, t };
+		};
+
+		const focusables = () => [...card.querySelectorAll("button,textarea,summary")];
+		function draw(moved) {
+			const hadFocus = card.contains(document.activeElement);
+			const focusAt = hadFocus ? focusables().indexOf(document.activeElement) : -1;
+			const eyebrow = el("div", "eyebrow");
+			eyebrow.append(icon("alert"), "pi asks");
+			if (many) eyebrow.appendChild(el("span", "qcount", st.step < qs.length ? `${st.step + 1} of ${qs.length}` : "Review"));
+			const kids = [eyebrow];
+			const act = el("div", "pact");
+			let primary;
+			let title;
+
+			if (st.step < qs.length) {
+				const i = st.step;
+				const q = qs[i];
+				if (q.header) kids.push(el("div", "qchip", q.header));
+				title = el("div", "ptitle", q.question);
+				kids.push(title, el("div", "qhint", q.multiSelect ? "Choose any" : "Choose one"));
+				const list = el("div", "qopts");
+				q.options.forEach((o, n) => {
+					const on = st.picks[i].includes(n);
+					const b = el("button", "qopt");
+					b.setAttribute("aria-pressed", String(on));
+					const words = el("span", "qwords");
+					words.append(el("span", "qlabel", o.label));
+					if (o.description) words.append(el("span", "qdesc", o.description));
+					b.append(words, el("span", q.multiSelect ? "qmark box" : "qmark"));
+					b.lastChild.appendChild(icon("check", "sm"));
+					b.onclick = () => {
+						if (q.multiSelect) {
+							st.picks[i] = on ? st.picks[i].filter((x) => x !== n) : [...st.picks[i], n];
+							return draw();
+						}
+						st.picks[i] = [n];
+						st.text[i] = "";
+						st.textOpen[i] = false;
+						next();
+					};
+					list.appendChild(b);
+					if (o.preview) {
+						const d = el("details", "qpreview");
+						const s = el("summary");
+						s.append(icon("chev-right", "sm"), `Preview · ${o.label}`);
+						d.append(s, mdNode(o.preview));
+						list.appendChild(d);
+					}
+				});
+				kids.push(list);
+
+				if (st.textOpen[i] || st.text[i]) {
+					const { f, t } = textBox(
+						q.multiSelect ? "Something else" : "Your answer",
+						() => st.text[i],
+						(v) => {
+							st.text[i] = v;
+							// A typed answer replaces the option in a single-select question.
+							if (!q.multiSelect && v.trim() && st.picks[i].length) {
+								st.picks[i] = [];
+								list.querySelectorAll(".qopt").forEach((b) => b.setAttribute("aria-pressed", "false"));
+							}
+						},
+						() => (primary.disabled = !answeredQ(i)),
+					);
+					kids.push(f);
+					if (st.textOpen[i] === "focus") {
+						st.textOpen[i] = true;
+						queueMicrotask(() => t.focus());
+					}
+				}
+				const links = el("div", "qlinks");
+				if (!st.textOpen[i] && !st.text[i]) {
+					const other = el("button", "qlink");
+					other.append(icon("pencil", "sm"), "Type an answer");
+					other.onclick = () => {
+						st.textOpen[i] = "focus";
+						draw();
+					};
+					links.appendChild(other);
+				}
+				if (!st.noteOpen[i] && !st.notes[i]) {
+					const note = el("button", "qlink");
+					note.append(icon("plus", "sm"), "Add a note");
+					note.onclick = () => {
+						st.noteOpen[i] = "focus";
+						draw();
+					};
+					links.appendChild(note);
+				}
+				if (links.children.length) kids.push(links);
+				if (st.noteOpen[i] || st.notes[i]) {
+					const { f, t } = textBox("Note for pi", () => st.notes[i], (v) => (st.notes[i] = v));
+					kids.push(f);
+					if (st.noteOpen[i] === "focus") {
+						st.noteOpen[i] = true;
+						queueMicrotask(() => t.focus());
+					}
+				}
+
+				if (i > 0) {
+					const back = el("button", "", "Back");
+					back.onclick = () => go(i - 1);
+					act.appendChild(back);
+				}
+				const last = !many || qs.slice(i + 1).every((_q, k) => answeredQ(i + 1 + k));
+				primary = el("button", "primary", !many ? "Send" : last ? "Review" : "Next");
+				primary.disabled = !answeredQ(i);
+				primary.onclick = next;
+				act.appendChild(primary);
+			} else {
+				title = el("div", "ptitle", "Check your answers");
+				kids.push(title);
+				const g = el("div", "qreview");
+				qs.forEach((q, i) => {
+					const b = el("button", "qrow");
+					const words = el("span", "qwords");
+					words.append(el("span", "qdesc", q.header || q.question));
+					words.append(answeredQ(i) ? el("span", "qlabel", summary(i)) : el("span", "qlabel missing", "Not answered"));
+					if (st.notes[i].trim()) words.append(el("span", "qdesc", `Note: ${st.notes[i].trim()}`));
+					b.append(words, icon("chev-right", "sm"));
+					b.setAttribute("aria-label", `${q.header || q.question}: ${answeredQ(i) ? summary(i) : "not answered"}. Change`);
+					b.onclick = () => go(i);
+					g.appendChild(b);
+				});
+				kids.push(g);
+				if (st.globalOpen || st.global) {
+					const { f, t } = textBox("Note for pi", () => st.global, (v) => (st.global = v));
+					kids.push(f);
+					if (st.globalOpen === "focus") {
+						st.globalOpen = true;
+						queueMicrotask(() => t.focus());
+					}
+				} else {
+					const links = el("div", "qlinks");
+					const note = el("button", "qlink");
+					note.append(icon("plus", "sm"), "Add a note");
+					note.onclick = () => {
+						st.globalOpen = "focus";
+						draw();
+					};
+					links.appendChild(note);
+					kids.push(links);
+				}
+				const back = el("button", "", "Back");
+				back.onclick = () => go(qs.length - 1);
+				primary = el("button", "primary", "Send");
+				primary.disabled = !qs.every((_q, i) => answeredQ(i));
+				primary.onclick = () => send(value());
+				act.append(back, primary);
+			}
+			if (act.children.length === 1) act.classList.add("col");
+			const decline = el("button", "ghost", "Decline");
+			decline.setAttribute("aria-label", "Decline: don't answer these questions");
+			decline.onclick = () => send({ cancel: true });
+			const act2 = el("div", "pact col");
+			act2.appendChild(decline);
+			const foot = el("div", "pfoot");
+			foot.append(icon("terminal"), el("span", "", "Also open in the terminal · first answer wins"));
+			kids.push(act, act2, foot);
+			card.replaceChildren(...kids);
+			if (sending) card.querySelectorAll("button,textarea").forEach((b) => (b.disabled = true));
+			// A new step: start reading at its question (and keep keyboard focus in the card).
+			if (moved) {
+				title.tabIndex = -1;
+				if (hadFocus || document.activeElement === document.body) title.focus({ preventScroll: true });
+				card.scrollIntoView?.({ block: "nearest" });
+			} else if (focusAt >= 0) focusables()[focusAt]?.focus({ preventScroll: true }); // the same control, redrawn
+		}
+		draw();
 		return card;
 	}
 

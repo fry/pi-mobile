@@ -155,6 +155,7 @@ No computer you already use can reach the new one? Run `/remote pair` on it, the
 - **One hub per machine.** Whichever pi binds the port hosts it; the others link to it. If that pi exits, another takes over within a second and the phone reconnects to the same address.
 - **Nothing lost on reconnect.** Events carry sequence numbers and a replay buffer, so a phone that drops off catches up exactly.
 - **Dialogs from any extension.** pi gives every extension the same `ctx.ui`, so wrapping `select`, `confirm` and `input` covers them all; whichever side loses is dismissed.
+- **ask_user_question as a form.** That tool's questionnaire is a custom terminal component, which pi can't describe. Its package ([rpiv-ask-user-question](https://www.npmjs.com/package/@juicesharp/rpiv-ask-user-question)) publishes the questions and takes answers on pi's event bus, so the phone shows a form: a step per question, previews, typed answers and notes, a review, and Decline. Other custom dialogs show as "waiting in the terminal", and so do `editor` dialogs: pi has no way to close one from outside.
 
 ## Compared with other pi remotes (October 2026)
 

@@ -310,6 +310,28 @@ async function session(theme, width, flow) {
 			await say("pick");
 			await shot("09-select");
 			await step("pick", () => tap(".prompt .pact button"));
+			await step("form", async () => {
+				await say("form");
+				await shot("09b-form");
+				await tap(".prompt .qpreview > summary");
+				await shot("09c-form-preview");
+				await tap(".prompt .qopt", "Half up");
+				await sleep(300);
+				await tap(".prompt .qopt", "Unit tests");
+				await tap(".prompt .qopt", "Golden reports");
+				await tap(".prompt .qlink", "Add a note");
+				await page.keyboard.type("Skip the slow golden report for March.");
+				await shot("09d-form-multi");
+				await tap(".prompt .pact button", "Review");
+				await sleep(300);
+				await shot("09e-form-review");
+				const review = await page.evaluate(() => [...document.querySelectorAll(".prompt .qrow .qlabel")].map((e) => e.textContent));
+				report.checks[`${tag} form review`] = review;
+				if (JSON.stringify(review) !== JSON.stringify(["Half up (Recommended)", "Unit tests, Golden reports"])) throw new Error(`form review: ${JSON.stringify(review)}`);
+				await tap(".prompt .pact button", "Send");
+				await sleep(300);
+				if (await page.$(".prompt.form")) throw new Error("form still open after Send");
+			});
 			await say("done");
 			await step("menu", async () => {
 				await tap("#menuBtn");
@@ -553,6 +575,15 @@ async function session(theme, width, flow) {
 				await page.mouse.up();
 				await sleep(400);
 				report.checks[`${tag} push to talk`] = { held, released: await state() };
+			});
+			// A questionnaire has no voice answer: the card ends voice mode and the app shows the form.
+			await step("voice form", async () => {
+				await say("form");
+				await page.evaluate(() => window.PiVoice.preview("asking", { said: "pi has 2 questions for you. Answer on the screen." }));
+				await shot("v12-form");
+				await tap("#vAsk button", "Answer on screen");
+				await page.waitForFunction(() => document.querySelector("#prompts .prompt.form")?.offsetParent, { timeout: 5000 });
+				await shot("v13-form-in-app");
 			});
 		}
 

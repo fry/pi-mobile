@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
+import { eventBus } from "./fixtures/ask-question.ts";
 import { freePort, until } from "./phone.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "remote-switch-"));
@@ -44,6 +45,7 @@ function host(selectAnswer: string) {
 		getContextUsage: () => undefined,
 	};
 	const pi: any = {
+		events: eventBus(),
 		on: (n: string, h: any) => handlers.set(n, [...(handlers.get(n) ?? []), h]),
 		registerFlag: () => {},
 		getFlag: () => false,

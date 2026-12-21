@@ -86,6 +86,8 @@
 	 *   { unclear: true } when the reply did not answer the question.
 	 */
 	function answerFor(prompt, text) {
+		// A questionnaire is answered on the screen, never by voice.
+		if (prompt.kind === "form") return { unclear: true, screen: true };
 		const t = stripLead(norm(text));
 		if (prompt.kind === "confirm") {
 			if (NO.test(t)) return { value: false };
@@ -146,6 +148,10 @@
 	/** How a dialog is asked aloud: the question, then at most two options at a time. */
 	function speakPrompt(prompt, page = 0) {
 		const q = `${prompt.title || ""}${prompt.message ? `. ${prompt.message}` : ""}`.replace(/\s+/g, " ").trim();
+		if (prompt.kind === "form") {
+			const n = prompt.questions?.length || 1;
+			return `pi has ${n === 1 ? "a question" : `${n} questions`} for you. Answer on the screen.`;
+		}
 		if (prompt.kind === "confirm") {
 			const word = isDestructive(prompt) ? actionWord(prompt) : null;
 			return `${q} ${word ? `Say "yes, ${word}" to confirm, or no.` : "Yes or no?"}`;

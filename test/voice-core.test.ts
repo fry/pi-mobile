@@ -388,3 +388,10 @@ test("switching by voice: names, the computer's name, and asking when two comput
 	const one = list.map((x) => ({ ...x, machine: "" })).slice(0, 1).concat([{ agent: "3", name: "web", cwd: "/w/web", task: "", machine: "" }]);
 	assert.equal(V.matchSession(one, "switch to web").match.agent, "3");
 });
+
+test("a questionnaire (form) is answered on the screen, never by voice", () => {
+	const form = { kind: "form", title: "2 questions: DB, Deploy", questions: [{}, {}] };
+	assert.deepEqual(V.answerFor(form, "yes, deploy"), { unclear: true, screen: true });
+	assert.equal(V.speakPrompt(form), "pi has 2 questions for you. Answer on the screen.");
+	assert.equal(V.speakPrompt({ kind: "form", title: "Which DB?", questions: [{}] }), "pi has a question for you. Answer on the screen.");
+});

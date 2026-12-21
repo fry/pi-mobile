@@ -21,6 +21,7 @@ import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@e
 import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { apnsKeyProblem } from "./apns.ts";
 import { Bridge } from "./bridge.ts";
+import { registerForms } from "./forms.ts";
 import { registerHerdrBlocked } from "./herdr.ts";
 import { LOOPBACK_LABEL } from "./expose.ts";
 import { closeProcessHub, type LinkState } from "./link.ts";
@@ -208,6 +209,10 @@ export default function piMobile(pi: ExtensionAPI): void {
 	pi.on("session_info_changed", withBridge((b) => b.pushInfo()));
 	pi.on("session_compact", withBridge((b) => b.reset()));
 	pi.on("session_tree", withBridge((b) => b.reset()));
+	// ask_user_question as a form on the phone (forms.ts). Previews come from the call's arguments.
+	const forms = registerForms(pi, { sink: () => (bridge?.isLinked ? bridge : undefined), mode: () => ctx?.mode });
+	pi.on("tool_execution_start", async (e: any) => forms.toolStart(e.toolCallId, e.toolName, e.args));
+	pi.on("tool_execution_end", async (e: any) => forms.toolEnd(e.toolCallId));
 	pi.on("ui_prompt_start", withBridge((b, e: any) => b.terminalPromptChanged(1, e.kind, e.title)));
 	pi.on("ui_prompt_end", withBridge((b, e: any) => b.terminalPromptChanged(-1, e.kind, e.title)));
 

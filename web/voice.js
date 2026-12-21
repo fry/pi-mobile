@@ -872,7 +872,7 @@
 				case "speaking":
 					return "Talk or tap to interrupt";
 				case "asking":
-					return "Answer out loud, or tap below";
+					return [...(app().S.prompts.get(this.agent)?.values() || [])][0]?.kind === "form" ? "Answer these on the screen" : "Answer out loud, or tap below";
 				case "paused":
 					return this.muted ? "Tap to unmute" : this.turns === "tap" ? "Hold while you talk, or tap to start and stop" : "Tap to resume";
 				case "hearing":
@@ -987,6 +987,12 @@
 				acts.classList.add("col");
 				for (const o of (p.options || []).slice(0, 6)) button(o, V.isDestructive({ title: o }) ? "danger" : "", o);
 				button("Cancel", "ghost", undefined);
+			} else if (p.kind === "form") {
+				// A questionnaire has no voice answer: end voice mode, and the app shows it.
+				acts.classList.add("col");
+				const b = el("button", "primary", "Answer on screen");
+				b.onclick = () => $("vEnd").click();
+				acts.appendChild(b);
 			}
 			box.replaceChildren(
 				eyebrow("pi asks"),
@@ -1288,6 +1294,13 @@
 			this.renderAsk();
 			// You just asked for exactly this by name: go ahead with an undo window instead of asking again.
 			// Decided here, from what the phone heard you say, not left to the voice model.
+			// A questionnaire is answered on the screen only.
+			if (prompt.kind === "form")
+				return this.tell(
+					V.speakPrompt(prompt),
+					`[PI] pi asks the developer ${prompt.questions?.length > 1 ? `${prompt.questions.length} questions` : "a question"} with written options (${prompt.title}). They answer it on the screen, not by voice. Say only, in a few words, that pi has questions for them to answer on the screen. Do not read the questions. Do not call answer_question.`,
+					"asking",
+				);
 			if (this.namedEarlier(prompt)) {
 				this.startGrace(prompt);
 				const what = prompt.title.replace(/\?\s*$/, "");
@@ -1338,6 +1351,7 @@
 					if (this.lastHeardEcho && V.isDestructive(p))
 						return { error: "Not answered: the microphone picked up your own voice, not the developer. Ask them, naming the action." };
 					const r = V.answerFor(p, String(args.answer ?? ""));
+					if (r.screen) return { error: "Not answered: these questions are answered on the screen only. Tell the developer to end voice mode and answer them there." };
 					if (r.needConfirm && r.value === undefined && this.namedEarlier(p, args.earlier_request)) {
 						this.startGrace(p);
 						return { pending: `Confirming in ${GRACE_MS / 1000} seconds unless the developer says stop. Tell them in a few words that it is going ahead and that stop cancels.` };

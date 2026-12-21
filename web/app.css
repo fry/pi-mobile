@@ -396,6 +396,36 @@ pre.diff .h { color: var(--muted); }
 .prompt input { width: 100%; height: 48px; margin-top: 12px; padding: 0 14px; border-radius: var(--r-m); border: 1px solid var(--border-strong); background: var(--bg); font-size: 16px; }
 .prompt .pfoot { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); margin-top: 10px; font-variant-numeric: tabular-nums; }
 .prompt .pfoot .i { width: 14px; height: 14px; }
+/* A questionnaire (ask_user_question): a step per question, options with descriptions, a review. */
+.prompt .eyebrow .qcount { margin-left: auto; color: var(--muted); font-weight: 600; font-variant-numeric: tabular-nums; }
+.prompt .qchip { display: inline-block; margin-bottom: 6px; padding: 2px 10px; border-radius: 999px; background: var(--panel-2); color: var(--text-2); font-size: 13px; font-weight: 600; }
+.prompt .qhint { margin-top: 4px; font-size: 13px; color: var(--muted); }
+.prompt .qopts { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin-top: 12px; }
+.prompt .qopt, .prompt .qrow { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 48px; padding: 10px 14px; border-radius: var(--r-m); background: var(--panel-2); border: 1px solid transparent; text-align: left; color: var(--text); }
+.prompt .qopt[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); }
+.prompt .qwords { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; overflow-wrap: break-word; }
+.prompt .qlabel { font-size: 16px; font-weight: 600; white-space: pre-wrap; }
+.prompt .qlabel.missing { color: var(--warn); }
+.prompt .qdesc { font-size: 13px; font-weight: 500; color: var(--text-2); white-space: pre-wrap; }
+.prompt .qmark { flex: none; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; border: 1.5px solid var(--border-strong); color: var(--accent-text); }
+.prompt .qmark.box { border-radius: 6px; }
+.prompt .qmark .i { width: 14px; height: 14px; visibility: hidden; }
+.prompt .qopt[aria-pressed="true"] .qmark { background: var(--accent); border-color: var(--accent); }
+.prompt .qopt[aria-pressed="true"] .qmark .i { visibility: visible; }
+.prompt .qrow > .i { flex: none; color: var(--muted); }
+.prompt .qreview { display: grid; gap: 8px; margin-top: 12px; }
+.prompt .qpreview { margin: -2px 0 2px; min-width: 0; }
+.prompt .qpreview > summary { display: flex; align-items: center; gap: 6px; min-height: 44px; padding: 0 6px; list-style: none; font-size: 13px; font-weight: 600; color: var(--accent-ink); cursor: pointer; }
+.prompt .qpreview > summary::-webkit-details-marker { display: none; }
+.prompt .qpreview > summary .i { transition: transform .2s var(--ease); }
+.prompt .qpreview[open] > summary .i { transform: rotate(90deg); }
+.prompt .qpreview > .md { max-height: 40dvh; overflow: auto; font-size: 14px; }
+.prompt .qlinks { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 6px; }
+.prompt .qlink { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 0 4px; font-size: 15px; font-weight: 600; color: var(--accent-ink); }
+.prompt .qfield { margin-top: 10px; }
+.prompt .pact + .pact { margin-top: 6px; }
+.prompt .pact button:disabled { opacity: .5; }
+@media (max-width: 300px) { .prompt.form { padding: 14px 12px; } .prompt .qopt, .prompt .qrow { padding: 10px; gap: 8px; } }
 @keyframes rise { from { transform: translateY(12px); opacity: 0; } }
 
 /* ── composer ─────────────────────────────────────────────────────────────────── */
@@ -574,6 +604,9 @@ textarea#input::placeholder { color: var(--muted); white-space: nowrap; overflow
 	.prompt .pact button, .chips button, .sheet-close, .stop-btn, .toast, .sheet-panel, .thumb, .viewer-btn, .side.open { border: 1px solid CanvasText; }
 	body.paired .side { border-right: 1px solid CanvasText; }
 	.primary, .chips button[aria-pressed="true"], .seg button[aria-pressed="true"] { border-width: 3px; }
+	.prompt .qopt, .prompt .qrow, .prompt .qmark { border: 1px solid CanvasText; }
+	.prompt .qopt[aria-pressed="true"] { border: 3px solid Highlight; }
+	.prompt .qopt[aria-pressed="true"] .qmark { background: Highlight; }
 	.dot, .badge, .nav-badge { forced-color-adjust: none; }
 }
 
