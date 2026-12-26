@@ -112,6 +112,7 @@ None of these have run on a real iPhone yet: everything above is checked in the 
 | Turn off the computer's hub: the app shows "Can't reach ‹name›" with Try again, never a WebKit error page. | not yet run on device |
 | Light and dark: no white flash on launch or reload. | not yet run on device |
 | The full web UI works: sessions, sending, answering a question, images. | not yet run on device |
+| Save or share a PDF, a ZIP and a 90 MB file from the file sheet: Save to Files keeps the whole file, and the app is usable after. | not yet run on device |
 | Voice mode answers a question with the screen locked (phone in a pocket). | not yet run on device |
 | The undo-window and "stop" scenarios from `docs/voice.md` → Verification behave as on the web. | not yet run on device |
 | A 30-minute voice session with the screen locked keeps going (events, status, the realtime call). | not yet run on device |

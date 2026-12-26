@@ -52,6 +52,41 @@ final class BridgeTests: XCTestCase {
         XCTAssertEqual(cancel, .value(.null))
     }
 
+    func testFilesArriveInPiecesAndAreShared() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "outbox-tests")
+        let out = FileOutbox(dir: dir)
+        var shared: [(String, String)] = []
+        out.present = { url in shared.append((url.lastPathComponent, try String(contentsOf: url, encoding: .utf8))) }
+        var bridge = NativeBridge(model: AppModel(store: store, prefs: VoicePrefs(defaults: defaults)), primaryOrigin: "http://127.0.0.1:9")
+        bridge.files = out
+        func start(_ name: String, _ size: Int) async -> String {
+            guard case .value(let v) = await bridge.handle(["type": "file.start", "name": .string(name), "mime": "text/plain", "size": .number(Double(size))]) else { return "" }
+            return v["id"]?.string ?? ""
+        }
+        func data(_ id: String, _ text: String) async -> NativeBridge.Reply {
+            await bridge.handle(["type": "file.data", "id": .string(id), "data": .string(Data(text.utf8).base64EncodedString())])
+        }
+        let broken = NativeBridge.Reply.error("The file didn't arrive whole. Try again.")
+        let id = await start("../../x/report.txt", 11)
+        for piece in ["hello ", "world"] { let r = await data(id, piece); XCTAssertEqual(r, .value(.null)) }
+        let over = await data(id, "!")
+        XCTAssertEqual(over, broken)
+        let done = await bridge.handle(["type": "file.share", "id": .string(id)])
+        XCTAssertEqual(done, .value(.null))
+        XCTAssertEqual(shared.map(\.0), ["report.txt"])
+        XCTAssertEqual(shared.map(\.1), ["hello world"])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path), [], "deleted once the sheet closed")
+        let short = await start("a.txt", 5)
+        _ = await data(short, "abc")
+        let incomplete = await bridge.handle(["type": "file.share", "id": .string(short)])
+        XCTAssertEqual(incomplete, broken)
+        let large = await bridge.handle(["type": "file.start", "name": "a", "size": .number(Double(FileOutbox.max + 1))])
+        XCTAssertEqual(large, .error("This file is too large for the phone."))
+        XCTAssertEqual(FileOutbox.safeName("../.."), "File")
+        XCTAssertEqual(FileOutbox.safeName(".env"), "env")
+        XCTAssertLessThanOrEqual(FileOutbox.safeName(String(repeating: "ä", count: 300) + ".pdf").utf8.count, 255)
+    }
+
     func testMachinesMessageAddsAndKeepsReachableOnes() async throws {
         let model = AppModel(store: store, prefs: VoicePrefs(defaults: defaults))
         model.session = StubProtocol.session()

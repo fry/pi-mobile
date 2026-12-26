@@ -9,7 +9,9 @@ import dev.pi_mobile.app.core.InMemoryMachineStore
 import dev.pi_mobile.app.core.Machine
 import dev.pi_mobile.app.core.OriginPolicy
 import dev.pi_mobile.app.core.Prefs
+import dev.pi_mobile.app.core.get
 import dev.pi_mobile.app.core.obj
+import dev.pi_mobile.app.core.string
 import dev.pi_mobile.app.dictation.Dictation
 import dev.pi_mobile.app.dictation.FakeRecorder
 import dev.pi_mobile.app.push.PushController
@@ -55,6 +57,9 @@ class BridgeTest {
         canAsk = { true },
     )
     private var scanner = scanning { "" }
+    private val outDir = java.nio.file.Files.createTempDirectory("outbox").toFile()
+    private val target = FakeTarget()
+    private val files = FileOutbox(outDir) { target.takeIf { it.shown } }
     private val main = FrameInfo(isMainFrame = true, origin = origin)
 
     @After fun stop() = server.shutdown()
@@ -63,7 +68,7 @@ class BridgeTest {
         override suspend fun scan() = result()
     }
 
-    private val bridge get() = NativeBridge(model, origin, dictation, voice, push, consent, scanner)
+    private val bridge get() = NativeBridge(model, origin, dictation, voice, push, consent, scanner, files)
 
     private fun handle(vararg pairs: Pair<String, Any?>, frame: FrameInfo = main) = runBlocking { bridge.handle(obj(*pairs), frame) }
 
@@ -89,6 +94,55 @@ class BridgeTest {
         assertEquals(Reply.Error("not allowed"), handle("type" to "unpaired", frame = FrameInfo(true, "null")))
         assertEquals(value(obj("granted" to false)), handle("type" to "consent.status", frame = FrameInfo(true, "$origin/")))
         assertEquals(Reply.Error("unknown message"), handle("type" to "nope"))
+    }
+
+    private class FakeTarget : FileTarget {
+        var shown = true
+        var saves = true
+        val got = mutableListOf<Triple<String, String, String>>()
+        override fun share(file: java.io.File, mime: String) { got += Triple(file.name, mime, file.readText()) }
+        override suspend fun save(file: java.io.File, mime: String): Boolean { share(file, mime); return saves }
+    }
+
+    private fun send(name: String, text: String, size: Int = text.length): String {
+        val id = ((handle("type" to "file.start", "name" to name, "mime" to "text/plain", "size" to size) as Reply.Value).value as JsonObject)["id"].string!!
+        for (piece in text.chunked(4)) assertEquals(value(), handle("type" to "file.data", "id" to id, "data" to Base64.getEncoder().encodeToString(piece.toByteArray())))
+        return id
+    }
+
+    @Test fun filesArriveInPiecesAndAreSharedOrSaved() {
+        assertEquals(value(), handle("type" to "file.share", "id" to send("../../x/report.txt", "hello world")))
+        assertEquals(Triple("report.txt", "text/plain", "hello world"), target.got.last())
+        assertTrue("a shared file stays for the app that reads it", outDir.listFiles()!!.isNotEmpty())
+        files.sweep(System.currentTimeMillis() + FileOutbox.KEEP_MS + 5000)
+        assertEquals(0, outDir.listFiles()!!.size)
+
+        assertEquals(value(obj("saved" to true)), handle("type" to "file.save", "id" to send("a.txt", "saved")))
+        target.saves = false
+        assertEquals(value(obj("saved" to false)), handle("type" to "file.save", "id" to send("a.txt", "closed")))
+        assertEquals("a saved copy leaves no file behind", 0, outDir.listFiles()!!.size)
+
+        // Incomplete, too long, unknown, cancelled, too large, and without an activity.
+        assertEquals(Reply.Error(FileOutbox.BROKEN), handle("type" to "file.share", "id" to send("a.txt", "part", size = 9)))
+        val id = send("a.txt", "full")
+        assertEquals(Reply.Error(FileOutbox.BROKEN), handle("type" to "file.data", "id" to id, "data" to "YQ=="))
+        assertEquals(Reply.Error(FileOutbox.BROKEN), handle("type" to "file.data", "id" to "other", "data" to "YQ=="))
+        assertEquals(value(), handle("type" to "file.cancel", "id" to id))
+        assertEquals(Reply.Error(FileOutbox.BROKEN), handle("type" to "file.share", "id" to id))
+        assertEquals(0, outDir.listFiles()!!.size)
+        assertEquals(Reply.Error("This file is too large for the phone."), handle("type" to "file.start", "name" to "a", "mime" to "", "size" to FileOutbox.MAX + 1))
+        target.shown = false
+        assertEquals(Reply.Error(FileOutbox.HIDDEN), handle("type" to "file.share", "id" to send("a.txt", "x")))
+    }
+
+    @Test fun fileNamesAreMadeSafe() {
+        assertEquals("b.txt", FileOutbox.safeName("/a/b.txt"))
+        assertEquals("b.txt", FileOutbox.safeName("a\\b.txt"))
+        assertEquals("env", FileOutbox.safeName(".env"))
+        assertEquals("File", FileOutbox.safeName("../.."))
+        assertEquals("a_b.txt", FileOutbox.safeName("a:b.txt"))
+        val long = FileOutbox.safeName("ä".repeat(300) + ".pdf")
+        assertTrue(long.endsWith(".pdf") && long.toByteArray().size <= 255)
     }
 
     @Test fun prefsAndVoiceStart() {

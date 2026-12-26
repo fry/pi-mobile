@@ -15,6 +15,8 @@ import dev.pi_mobile.app.push.FirebaseSetup
 import dev.pi_mobile.app.push.Notifications
 import dev.pi_mobile.app.push.PushController
 import dev.pi_mobile.app.push.SystemNotificationPermission
+import dev.pi_mobile.app.shell.FileOutbox
+import dev.pi_mobile.app.shell.FileTarget
 import dev.pi_mobile.app.shell.NativeBridge
 import dev.pi_mobile.app.shell.NetworkWatch
 import dev.pi_mobile.app.shell.Permissions
@@ -26,6 +28,7 @@ import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonElement
+import java.io.File
 
 /**
  * The process: one [AppModel] and the app-scoped services the shell, the bridge, voice mode and notifications
@@ -60,6 +63,11 @@ class PiApplication : Application(), PushCenter.Host {
 
     /** The activity on screen offers Settings when a permission is blocked; null in the background. */
     var settingsOffer: SettingsOffer? = null
+
+    /** The activity on screen takes files the page saves or shares; null while there is none. */
+    var fileTarget: FileTarget? = null
+    lateinit var files: FileOutbox
+        private set
 
     /** Native voice mode for the bridge, notifications and the offline screen. */
     val voice: VoiceStarter = AppVoice(
@@ -96,6 +104,7 @@ class PiApplication : Application(), PushCenter.Host {
             onDenied = { settingsOffer?.microphone(forVoice = false) }
         }
         scanner = ScanCenter()
+        files = FileOutbox(File(cacheDir, "files")) { fileTarget }.apply { sweep() }
         network = NetworkWatch(this)
         // Before FCM can deliver anything; without a Firebase configuration push reports available: false.
         FirebaseSetup.init(this)
@@ -130,5 +139,5 @@ class PiApplication : Application(), PushCenter.Host {
     }
 
     /** The bridge for a page served by [primaryOrigin]. */
-    fun bridge(primaryOrigin: String) = NativeBridge(model, primaryOrigin, dictation, voice, push, aiConsent, scanner)
+    fun bridge(primaryOrigin: String) = NativeBridge(model, primaryOrigin, dictation, voice, push, aiConsent, scanner, files)
 }

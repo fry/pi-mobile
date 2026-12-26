@@ -10,7 +10,7 @@ _Last updated: 11 October 2026. Applies to the pi iPhone and Android apps and th
 
 | What | Goes to | Why |
 |---|---|---|
-| Your messages, sessions, answers, images and dictated text | **Your own computers** running pi, the ones you paired | That is the app's job: it is a remote control for pi on your computer. Everything between the phone and your computer is end-to-end encrypted with a key made at pairing; nothing in between can read it. |
+| Your messages, sessions, answers, images, files you open and dictated text | **Your own computers** running pi, the ones you paired | That is the app's job: it is a remote control for pi on your computer. Everything between the phone and your computer is end-to-end encrypted with a key made at pairing; nothing in between can read it. |
 | Your voice in **voice mode** | **OpenAI**, directly from your phone (realtime speech), using your computer's ChatGPT sign-in or OpenAI API key, together with the session's recent messages and tool results that your computer gives the realtime model as context; and **your computer**, which gets what you say and pi's replies | To hold a spoken conversation. OpenAI processes this under [OpenAI's privacy policy](https://openai.com/policies/privacy-policy/) and your OpenAI or ChatGPT account. |
 | Your voice in **basic voice** (when realtime voice isn't available) | **Your computer**, which turns it into text and may speak replies using the speech services it is set up with (OpenAI or another provider) | Voice mode without the realtime model. |
 | Your recording in **dictation** | **Your computer**, which transcribes it with its speech service and tidies the text with its AI model (either may be OpenAI or another provider) | To turn speech into text you can review before sending. |
@@ -26,6 +26,7 @@ The app asks before voice mode or dictation sends any audio, and names these rec
 - Your voice preferences, notification setting, the last session you looked at and your consent answer: in the app's own settings storage (UserDefaults on iPhone, SharedPreferences on Android).
 - The web view's storage (localStorage) holds a copy of the paired computers and their keys, rewritten from that storage each time the app opens, plus the web app's own settings; the web view also caches the web app's files.
 - A dictation recording is written to a temporary file while you record and deleted once it has been sent or cancelled.
+- A file from your computer that you save or share is written to a temporary file for the share sheet or the app that takes it. The iPhone app deletes it when the sheet closes; the Android app deletes a saved one at once and a shared one an hour later, the next time it starts or handles a file. The copy you save is yours to delete.
 - Nothing else is stored by the app.
 
 Your computers keep their own data (sessions, the list of paired devices, any push token) under your control; see the project README.

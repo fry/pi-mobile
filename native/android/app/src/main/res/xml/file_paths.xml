@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The composer's "Take photo": the camera app writes into this cache folder through the app's FileProvider. -->
+<!-- camera: the composer's "Take photo", written by the camera app through the app's FileProvider.
+     files: a file from the computer that the user shares with another app (FileOutbox). -->
 <paths>
     <cache-path name="camera" path="camera/" />
+    <cache-path name="files" path="files/" />
 </paths>

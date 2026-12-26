@@ -9,6 +9,7 @@ struct NativeBridge {
     var dictation: Dictation = .shared
     var focusDefaults: UserDefaults = .standard
     var consent: AIConsent = .shared
+    var files: FileOutbox = .shared
     /// Presents the pairing-code scanner and waits for its outcome (`scan`).
     var scan: @MainActor () async -> ScanResult = { await ScanCenter.shared.scan() }
 
@@ -61,6 +62,20 @@ struct NativeBridge {
             case .busy: return .error("busy")
             case .unavailable(let message): return .error(message)
             }
+        case "file.start":
+            do {
+                let id = try files.start(name: body["name"]?.string ?? "", size: body["size"]?.int ?? -1)
+                return .value(["id": .string(id)])
+            } catch { return .error(error.localizedDescription) }
+        case "file.data":
+            do { try files.data(id: body["id"]?.string ?? "", base64: body["data"]?.string ?? "") } catch { return .error(error.localizedDescription) }
+            return .value(.null)
+        case "file.share":
+            do { try await files.share(id: body["id"]?.string ?? "") } catch { return .error(error.localizedDescription) }
+            return .value(.null)
+        case "file.cancel":
+            files.cancel(id: body["id"]?.string ?? "")
+            return .value(.null)
         case "consent.status":
             return .value(["granted": .bool(consent.granted)])
         case "consent.revoke":
@@ -96,6 +111,7 @@ struct NativeBridge {
           window.PiNative.version = 1;
           window.PiNative.scan = true;
           window.PiNative.consent = true;
+          window.PiNative.files = true;
           window.PiNative.keyboardEvents = true;
         })();
         """

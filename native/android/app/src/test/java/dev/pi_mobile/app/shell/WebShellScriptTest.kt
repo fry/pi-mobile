@@ -88,7 +88,7 @@ class WebShellScriptTest {
         assertEquals(obj("d" to "d-a", "k" to key, "role" to "control", "host" to "Mac a"), parseJson(eval("localStorage.getItem('pi-mobile-device')")!!))
         assertEquals("cedar", eval("localStorage.getItem('pi-mobile-voice-persona')"))
         assertEquals(
-            """{"version":1,"scan":true,"consent":true,"platform":"android"}""",
+            """{"version":1,"scan":true,"consent":true,"files":true,"fileSave":true,"platform":"android"}""",
             eval("JSON.stringify(window.PiNative)"),
         )
         assertEquals("no keyboard(…) calls on Android", "undefined", eval("typeof window.PiNative.keyboardEvents"))

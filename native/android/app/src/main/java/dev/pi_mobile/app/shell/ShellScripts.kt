@@ -43,6 +43,8 @@ object ShellScripts {
               window.PiNative.version = 1;
               window.PiNative.scan = true;
               window.PiNative.consent = true;
+              window.PiNative.files = true;
+              window.PiNative.fileSave = true;
               window.PiNative.platform = "android";
             })();
         """.trimIndent() + "\n" + SHIM

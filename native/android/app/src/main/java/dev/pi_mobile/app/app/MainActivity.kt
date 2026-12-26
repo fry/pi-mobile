@@ -43,6 +43,7 @@ import dev.pi_mobile.app.core.PairingLink
 import dev.pi_mobile.app.pairing.PairingScreen
 import dev.pi_mobile.app.pairing.ScanOutcome
 import dev.pi_mobile.app.pairing.ScannerSheet
+import dev.pi_mobile.app.shell.ActivityFiles
 import dev.pi_mobile.app.shell.PermissionResult
 import dev.pi_mobile.app.shell.ScanResult
 import dev.pi_mobile.app.shell.ShellPhase
@@ -63,6 +64,9 @@ import java.util.UUID
  */
 class MainActivity : ComponentActivity(), WebShell.Host, SettingsOffer {
     private val app get() = application as PiApplication
+
+    /** Saving and sharing files of the page (its launcher must exist before the activity starts). */
+    private lateinit var files: ActivityFiles
 
     /** The page on screen, for voice mode's `voiceClosed`. */
     private var shell: WebShell? = null
@@ -95,6 +99,8 @@ class MainActivity : ComponentActivity(), WebShell.Host, SettingsOffer {
         super.onCreate(savedInstanceState)
         app.permissions.attach(this)
         app.notificationPermission.attach(this)
+        files = ActivityFiles(this)
+        app.fileTarget = files
         if (savedInstanceState == null) handle(intent)
         setContent { Root() }
     }
@@ -125,6 +131,7 @@ class MainActivity : ComponentActivity(), WebShell.Host, SettingsOffer {
 
     override fun onDestroy() {
         app.permissions.detach(this)
+        if (app.fileTarget === files) app.fileTarget = null
         super.onDestroy()
     }
 

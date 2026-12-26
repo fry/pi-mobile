@@ -7,6 +7,7 @@ import dev.pi_mobile.app.core.Machine
 import dev.pi_mobile.app.core.array
 import dev.pi_mobile.app.core.bool
 import dev.pi_mobile.app.core.get
+import dev.pi_mobile.app.core.long
 import dev.pi_mobile.app.core.obj
 import dev.pi_mobile.app.core.string
 import dev.pi_mobile.app.dictation.Dictation
@@ -43,6 +44,7 @@ class NativeBridge(
     private val push: PushController,
     private val consent: AIConsent,
     private val scanner: Scanner,
+    private val files: FileOutbox,
 ) {
     suspend fun handle(msg: JsonObject, frame: FrameInfo): Reply {
         // BRIDGE.md → Trust: the main frame of the page we loaded, nothing else.
@@ -98,6 +100,20 @@ class NativeBridge(
         "push.status" -> push.status()
         "push.enable" -> push.enable(msg["on"].bool ?: true)
         "scan" -> obj("link" to scanner.scan())
+        "file.start" -> obj("id" to files.start(msg["name"].string ?: "", msg["mime"].string ?: "", msg["size"].long ?: -1))
+        "file.data" -> {
+            files.data(msg["id"].string ?: "", msg["data"].string ?: "")
+            JsonNull
+        }
+        "file.share" -> {
+            files.share(msg["id"].string ?: "")
+            JsonNull
+        }
+        "file.save" -> obj("saved" to files.save(msg["id"].string ?: ""))
+        "file.cancel" -> {
+            files.cancel(msg["id"].string ?: "")
+            JsonNull
+        }
         "consent.status" -> obj("granted" to consent.granted)
         "consent.revoke" -> {
             consent.revoke()

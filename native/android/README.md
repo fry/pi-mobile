@@ -76,6 +76,8 @@ Debug builds take launch extras for tests (`src/debug`, `DebugLaunch`): `piReset
 
 Dictation records AAC with `MediaRecorder` (A13) and the computer transcribes it. **A take ends when pi leaves the screen** ("Dictation stopped: pi left the screen."): iOS keeps recording in the background, but Android silences the microphone of an app in the background unless a foreground service holds it, and dictation has none, so the take ends with a sentence rather than being cut off silently. The page's image input offers **Take photo** (the camera app, after the camera permission; the photo goes through a `FileProvider` cache file) or Choose photo(s) (the system photo picker), like the iOS web view.
 
+Files from the computer (BRIDGE.md `file.*`, `FileOutbox`): **Save** opens the system's Save dialog, **Share** the share sheet, through the same `FileProvider` (`cache/files`).
+
 ## Push
 
 Notifications come through the same relay as iOS (`relay/`, plan A14): `PushCenter` (package `app`) registers the FCM token at `POST <relay>/v1/register {platform: "fcm", token}` for a capability and sends `push { relay: { url, cap } }` to every paired computer. FCM delivers data-only, high-priority messages carrying `sealed`; `PiMessagingService` opens them with the matching machine's key and posts the notification itself (channels `asks` and `activity`, grouped per session; pi's questions get **Answer by voice**). A 501 from register (the relay has no FCM yet) means push isn't available yet and pauses automatic registers for 6 hours (other failures 5 minutes).
@@ -234,6 +236,7 @@ None of these have run on a real phone yet: everything above is checked on the J
 | Wi-Fi ↔ mobile data mid-session: events reconnect and the call redials; another Wi-Fi doesn't redial. | not yet run on device |
 | Dictation gives the distilled text; music pauses for it and resumes after (audio focus); switching apps mid-take ends it with "Dictation stopped: pi left the screen." | emulator (e2e: tap and hold takes); device not yet run |
 | Take photo in the attachment picker: the camera app opens and the photo is attached. | not yet run on device |
+| File sheet: Save puts the whole file in Downloads, Share hands it to another app. | bridge unit tests; device not yet run |
 | The composer stays above the keyboard and takes non-ASCII text. | emulator (e2e); device not yet run |
 | With Firebase configured: a push shows the session and text (opened on the phone); tapping opens that session; **Answer by voice** dismisses it and starts voice there. | not yet run on device (needs a Firebase project and the relay's FCM secret) |
 | A Tailscale HTTPS (`https://….ts.net`) hub loads; a plain-HTTP link is refused with the secure-address hint. | unit tests; device not yet run |
