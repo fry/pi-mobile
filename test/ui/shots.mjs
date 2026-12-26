@@ -20,7 +20,7 @@
 // violation, page error or failed step; report.json in the output folder lists them.
 
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -301,6 +301,103 @@ async function session(theme, width, flow) {
 				if (collapsed.tag !== "DETAILS" || collapsed.open || collapsed.height > 110 || !expanded.open || expanded.height <= collapsed.height || collapsed.short !== "DIV")
 					throw new Error(`extension message: ${JSON.stringify({ collapsed, expanded })}`);
 				await tap("#i-c1 > summary");
+			});
+			await step("files", async () => {
+				const sheet = () => page.evaluate(() => ({ title: document.querySelector("#sheetTitle")?.textContent, where: document.querySelector(".file-where")?.textContent, text: document.querySelector(".file-sheet")?.textContent }));
+				const settled = (sel) => page.waitForFunction((s) => document.querySelector(s), { timeout: 8000 }, sel);
+				const done = ".file-actions .btn";
+				const seen = {};
+				await page.evaluate(() => document.querySelector("#i-a5").scrollIntoView({ block: "end" }));
+				await shot("06d-file-card-and-links");
+				// The card pi sent: a type without a preview.
+				await tap("#transcript .file-card");
+				await settled(done);
+				await shot("06e-file-no-preview");
+				seen.pdf = await sheet();
+				await closeSheet();
+				const open = async (label, name, sel = done) => {
+					await tap("#i-a5 .file-link", label);
+					await settled(sel);
+					await shot(name);
+					const s = await sheet();
+					await closeSheet();
+					return s;
+				};
+				seen.image = await open("report.svg", "06f-file-image");
+				seen.markdown = await open("the notes", "06g-file-markdown");
+				seen.code = await open("calc.py", "06h-file-code");
+				seen.large = await open("ledger.db", "06i-file-large", ".file-sheet .btn.primary");
+				seen.tooLarge = await open("dump.tar", "06j-file-too-large", ".file-sheet .note:not(.loading)");
+				seen.gone = await open("gone.csv", "06k-file-gone", ".file-error");
+				// Outside the project: nothing loads before the tap.
+				await tap("#i-a5 .file-link", "summary.txt");
+				await settled(".file-sheet .btn.primary");
+				await shot("06l-file-outside");
+				seen.outside = await sheet();
+				await tap(".file-sheet .btn.primary", "Open file");
+				await settled(done);
+				seen.outsideOpen = await sheet();
+				await closeSheet();
+				report.checks[`${tag} files`] = seen;
+				const ok = /no preview/.test(seen.pdf.text) && /^PDF · 1.2 MB/.test(seen.pdf.where) && seen.markdown.title === "notes.md" && /return a \+ b/.test(seen.code.text) &&
+					/48 MB of data/.test(seen.large.text) && /too large/.test(seen.tooLarge.text) && /isn't on this computer/.test(seen.gone.text) && /outside/.test(seen.outside.text) && !/42 passed/.test(seen.outside.text) && /42 passed/.test(seen.outsideOpen.text);
+				if (!ok) throw new Error(`files: ${JSON.stringify(seen)}`);
+			});
+			// Saving: the bytes that leave the page are the file's, by download, share sheet and native app.
+			await step("save a file", async () => {
+				const SIZE = 1_240_009; // out/report.pdf in the fixture
+				const card = async () => {
+					await tap("#transcript .file-card");
+					await page.waitForFunction(() => document.querySelector(".file-actions .btn"), { timeout: 8000 });
+				};
+				const folder = mkdtempSync(join(tmpdir(), "pi-mobile-dl-"));
+				await cdp.send("Browser.setDownloadBehavior", { behavior: "allow", downloadPath: folder });
+				await card();
+				await tap(".file-actions .btn", "Download");
+				const saved = join(folder, "report.pdf");
+				for (let i = 0; i < 40 && !existsSync(saved); i++) await sleep(100);
+				await sleep(200);
+				const bytes = readFileSync(saved);
+				const good = (b) => b.length === SIZE && b.subarray(0, 8).toString("latin1") === "%PDF-1.7";
+				await closeSheet();
+
+				// An iPhone browser: the share sheet, opened by the tap itself (the file is loaded by then).
+				await page.evaluate(() => {
+					Object.defineProperty(navigator, "userAgent", { configurable: true, value: "iPhone" });
+					navigator.canShare = () => true;
+					navigator.share = async ({ files }) => void (window.shared = { name: files[0].name, type: files[0].type, size: files[0].size, active: navigator.userActivation.isActive });
+				});
+				await card();
+				await tap(".file-actions .btn", "Save or share");
+				const shared = await page.evaluate(() => window.shared);
+				await closeSheet();
+
+				// The Android app: Save and Share, the file in pieces.
+				await page.evaluate(() => {
+					window.PiNative = { files: true, fileSave: true };
+					window.sent = { types: [], data: [] };
+					window.webkit = { messageHandlers: { piNative: { postMessage: async (m) => {
+						if (!m.type.startsWith("file.")) return null;
+						window.sent.types.push(m.type);
+						if (m.type === "file.data") window.sent.data.push(m.data);
+						return m.type === "file.start" ? { id: "1" } : m.type === "file.save" ? { saved: true } : null;
+					} } } };
+				});
+				await card();
+				await shot("06m-file-native-save");
+				await tap(".file-actions .btn", "Save");
+				await sleep(400);
+				const sent = await page.evaluate(() => window.sent);
+				const native = Buffer.concat(sent.data.map((d) => Buffer.from(d, "base64")));
+				await closeSheet();
+				await page.evaluate(() => {
+					delete window.PiNative;
+					delete window.webkit;
+					delete navigator.userAgent;
+				});
+				const check = { download: good(bytes), shared, native: good(native) && native.equals(bytes), order: [sent.types[0], sent.types.at(-1)] };
+				report.checks[`${tag} save a file`] = check;
+				if (!check.download || !check.native || shared?.size !== SIZE || !shared.active || shared.type !== "application/pdf" || check.order.join() !== "file.start,file.save") throw new Error(`save: ${JSON.stringify(check)}`);
 			});
 			await say("work");
 			await shot("07-working");

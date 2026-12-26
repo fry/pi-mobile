@@ -37,6 +37,7 @@ import {
 	toolTitle,
 } from "./protocol.ts";
 import type { Config } from "./store.ts";
+import { fileChunk, fileInfo } from "./files.ts";
 import { inHerdr, spawnPi } from "./herdr.ts";
 import type { VoiceHost } from "pi-speech/host";
 import { countWord, describeActivity, firstSentences, speakable } from "pi-speech/speech";
@@ -457,6 +458,11 @@ export class Bridge {
 				if (!img) throw new Error("that image is no longer in this session");
 				return img;
 			}
+			case "fileInfo":
+				return fileInfo(p.path, this.ctx.cwd);
+			// The hub asks for this one (`/api/file`) and sends the bytes on to the phone as they are.
+			case "fileChunk":
+				return { data: (await fileChunk(p)).toString("base64") };
 			case "send":
 				return this.send(p, device?.name ?? "remote");
 			case "session":

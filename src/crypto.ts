@@ -47,11 +47,28 @@ export function sealCompressed(key: Uint8Array, value: unknown, min = COMPRESS_M
 }
 
 function sealBytes(key: Uint8Array, nonce: Uint8Array, plain: Uint8Array): string {
+	return b64u(sealRaw(key, nonce, plain));
+}
+
+function sealRaw(key: Uint8Array, nonce: Uint8Array, plain: Uint8Array): Uint8Array {
 	const box = nacl.secretbox(plain, nonce, key);
 	const out = new Uint8Array(nonce.length + box.length);
 	out.set(nonce);
 	out.set(box, nonce.length);
-	return b64u(out);
+	return out;
+}
+
+/**
+ * A sealed binary reply (file chunks): `nonce || box` of `length of the head (4 bytes, big endian) || head as
+ * JSON || data`, without base64 on the way to the phone. `openFrame` is in web/fleet.js.
+ */
+export function sealFrame(key: Uint8Array, head: unknown, data: Uint8Array = new Uint8Array()): Uint8Array {
+	const json = new TextEncoder().encode(JSON.stringify(head));
+	const plain = new Uint8Array(4 + json.length + data.length);
+	new DataView(plain.buffer).setUint32(0, json.length);
+	plain.set(json, 4);
+	plain.set(data, 4 + json.length);
+	return sealRaw(key, nacl.randomBytes(nacl.secretbox.nonceLength), plain);
 }
 
 /** gzip's magic bytes: never the first bytes of JSON text. */

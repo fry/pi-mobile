@@ -13,12 +13,13 @@
 // Several machines: `box` starts a second computer (port + 1) and offers it to paired phones, as
 // `/remote add` does; `box off` / `box on` take it away and bring it back.
 
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { createInterface } from "node:readline";
 import { Hub } from "../../src/hub.ts";
 import { HubLink } from "../../src/link.ts";
+import { fileChunk, fileInfo } from "../../src/files.ts";
 import { type AgentInfo, type Item, leanItem } from "../../src/protocol.ts";
 import { DeviceStore, OfferStore, PushStore } from "../../src/store.ts";
 import { personaList } from "pi-speech/personas";
@@ -78,6 +79,23 @@ All green. Want me to open a PR?`;
 const shot = `<svg xmlns="http://www.w3.org/2000/svg" width="780" height="520"><rect width="780" height="520" fill="#f4f5f7"/><rect x="40" y="40" width="700" height="56" rx="10" fill="#dde3f0"/><text x="64" y="78" font-family="sans-serif" font-size="26" fill="#223">Monthly report · March</text>${[0, 1, 2, 3, 4]
 	.map((i) => `<rect x="40" y="${128 + i * 64}" width="700" height="48" rx="8" fill="#fff"/><text x="64" y="${160 + i * 64}" font-family="sans-serif" font-size="22" fill="#334">Line ${i + 1}</text><text x="600" y="${160 + i * 64}" font-family="monospace" font-size="22" fill="${i === 4 ? "#c0392b" : "#334"}">${i === 4 ? "-1 204.50" : `${(i + 2) * 113}.00`}</text>`)
 	.join("")}</svg>`;
+// Files on the "computer": the api project folder, and one file outside it.
+const project = join(dir, "api");
+mkdirSync(join(project, "src"), { recursive: true });
+mkdirSync(join(project, "out"));
+writeFileSync(join(project, "src", "calc.py"), "def add(a, b):\n    return a + b\n\n\ndef total(lines):\n    result = 0\n    for line in lines:\n        result = add(result, line.amount)\n    return round(result, 2)\n");
+writeFileSync(join(project, "notes.md"), "# Totals\n\nThe report was off by **twice** the second operand.\n\n- fixed in `calc.py`\n- regression test added\n");
+writeFileSync(join(project, "out", "report.svg"), shot);
+writeFileSync(join(project, "out", "report.pdf"), Buffer.concat([Buffer.from("%PDF-1.7\n"), Buffer.alloc(1_240_000, 0x80)]));
+writeFileSync(join(project, "out", "ledger.db"), "");
+truncateSync(join(project, "out", "ledger.db"), 48_000_000);
+writeFileSync(join(project, "out", "dump.tar"), "");
+truncateSync(join(project, "out", "dump.tar"), 300_000_000);
+const outside = join(dir, "summary.txt");
+writeFileSync(outside, "42 passed\n");
+const filesText = `The report is in \`out/report.svg\`, and the notes are in [the notes](notes.md). The code is \`src/calc.py:2\`.
+
+Also: \`out/ledger.db\`, \`out/dump.tar\`, \`out/gone.csv\` and ${outside}.`;
 const images = new Map<string, { data: string; mimeType: string }[]>([["u1", [{ data: Buffer.from(shot).toString("base64"), mimeType: "image/svg+xml" }]]]);
 
 const items: Item[] = [
@@ -123,6 +141,10 @@ const items: Item[] = [
 		ts: now - 560_000,
 	},
 	{ k: "custom", id: "c2", customType: "notes", text: "Saved the review to `notes/totals.md`.", ts: now - 559_000 },
+	// A file pi sent (send_file), and paths in prose that open the file sheet.
+	{ k: "assistant", id: "a4", ts: now - 550_000, stop: "toolUse", blocks: [{ t: "tool", id: "t4", name: "send_file", title: "out/report.pdf", args: "" }] },
+	{ k: "tool", id: "t4", name: "send_file", output: "", isError: false, truncated: false, file: { path: join(project, "out", "report.pdf"), name: "report.pdf", size: 1_240_009, mime: "application/pdf" }, ts: now - 549_000 },
+	{ k: "assistant", id: "a5", ts: now - 540_000, stop: "stop", blocks: [{ t: "text", text: filesText }] },
 ];
 
 interface Fake {
@@ -316,6 +338,8 @@ function link(f: Fake, cfg: typeof config | typeof boxConfig, secret: string): v
 				if (!img) throw new Error("that image is no longer in this session");
 				return img;
 			}
+			if (m === "fileInfo") return fileInfo(p?.path, project);
+			if (m === "fileChunk") return fileChunk(p).then((b) => ({ data: b.toString("base64") }));
 			if (m === "send") {
 				const id = `u${Date.now()}`;
 				if (p.images?.length) images.set(id, p.images);

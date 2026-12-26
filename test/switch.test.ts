@@ -51,6 +51,8 @@ function host(selectAnswer: string) {
 		getFlag: () => false,
 		registerCommand: (n: string, c: any) => commands.set(n, c),
 		registerShortcut: () => {},
+		registerTool: () => {},
+		getAllTools: () => [],
 		getSessionName: () => "s",
 		getThinkingLevel: () => "off",
 	};

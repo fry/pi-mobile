@@ -16,6 +16,7 @@ No server to install, no account, no third-party relay, no app store. It all run
 - **Every session, every computer.** `/remote` shares every pi on the machine, running or started later; `/remote add box` puts a cloud box's sessions in the same list, with one tap on the phone. The list puts the session that needs you first, and a bar at the top tells you when another one is waiting.
 - **Talk to it when you can't look.** Voice mode is a spoken conversation about the work: what pi did, why something failed, what's next. It speaks about behaviour and decisions, never file names or diffs, reads pi's questions aloud, and makes you name an irreversible action ("yes, push") before it happens.
 - **Dictate prompts, get what you meant.** Speak in the terminal or on the phone; what lands in the editor is a clean prompt, with your self-corrections applied and spoken names matched to real ones in the repository.
+- **Open the files pi talks about.** Tap a path in the transcript, or ask pi to send you the PDF: preview it on the phone, then save or share it.
 - **Steer without breaking flow.** Follow streaming output and tool steps live, steer pi mid-run or queue a follow-up, stop it, switch model or thinking level, compact, attach a photo.
 - **Quiet while you're at the desk.** If you've typed in any pi terminal on that machine in the last two minutes, the phone stays silent.
 - **Nothing to run, nothing to trust.** No relay, server or account. A paired phone talks to pi directly over HTTPS on your Tailscale network (or your own HTTPS address), and every request and event is encrypted for that phone alone.
@@ -54,6 +55,7 @@ On the phone:
 - The header says what the open session is doing ("Working · 0:42", "Needs you · Allow file change?").
 - Tool calls are single rows (Read, Ran, Edited…); tap one for its output. Failures open with their error; edits show a diff.
 - Only the session on screen streams its output, so ten busy sessions cost little battery or data.
+- Tap a file's path to open it: images, text and Markdown show a preview, and every file up to 100 MB can be saved or shared. Ask pi to "send me the report" and it puts a file card in the transcript (its `send_file` tool). The phone asks first when a file is outside the session's folder or over 10 MB.
 - What you send from the phone is echoed in the terminal as `From <device>: …`.
 
 ### HTTPS and lock-screen notifications
@@ -142,6 +144,7 @@ No computer you already use can reach the new one? Run `/remote pair` on it, the
 - **Devices.** Every paired device has full control, so pair only your own. Each can be revoked on its own (`/remote devices`, or from the phone).
 - **Several computers.** Your phone talks to each computer directly, with its own key on each; no computer relays another's sessions or can drive them. A new computer joins only when a computer you already use adds it over SSH and you tap Add on the phone (in the app, or on the notification on Android). Keys travel over SSH and the existing encrypted channel, never on a command line. All your computers sign notifications with one key, which changes whenever you remove one.
 - **Notifications.** Encrypted to your browser (RFC 8291), so the push service can't read them.
+- **Files.** They travel in sealed chunks like everything else. A web page or SVG from your disk is never run in the app. Design: [designs/file-transfer.md](designs/file-transfer.md).
 - **Local link.** pi processes join over loopback with a secret in `~/.pi/agent/pi-mobile/` (mode 0600).
 - **Caveat.** A paired full-control device can do anything pi can, so revoke lost phones.
 

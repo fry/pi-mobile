@@ -20,6 +20,7 @@ function host() {
 	const handlers = new Map<string, Handler[]>();
 	const sent: any[] = [];
 	const commands = new Map<string, any>();
+	const tools = new Map<string, any>();
 	const statuses: (string | undefined)[] = [];
 	const notes: string[] = [];
 	const localDialogs: { title: string; resolve: (v: any) => void; aborted: boolean }[] = [];
@@ -81,6 +82,8 @@ function host() {
 		getFlag: (n: string) => n === "remote",
 		registerCommand: (name: string, opts: any) => commands.set(name, opts),
 		registerShortcut: () => {},
+		registerTool: (t: any) => tools.set(t.name, t),
+		getAllTools: () => [...tools.values()],
 		getSessionName: () => undefined,
 		getThinkingLevel: () => thinking,
 		setThinkingLevel: (l: string) => {
@@ -96,7 +99,7 @@ function host() {
 		for (const fn of handlers.get(name) ?? []) results.push(await fn({ type: name, ...event }, ctx));
 		return results;
 	};
-	return { fire, ctx, events, sent, commands, statuses, notes, localDialogs, thinking: () => thinking, setIdle: (v: boolean) => (idle = v) };
+	return { fire, ctx, events, sent, commands, tools, statuses, notes, localDialogs, thinking: () => thinking, setIdle: (v: boolean) => (idle = v) };
 }
 
 let h: ReturnType<typeof host>;
@@ -529,4 +532,18 @@ test("/remote new | resume | fork wait for pi to settle, then switch", async () 
 	await remote.handler("fork e1", cctx);
 	assert.deepEqual(calls, ["idle", "new", "idle", "switch /tmp/a b.jsonl", "idle", "fork e1"]);
 	assert.match(h.notes.at(-1)!, /cancelled the session switch/);
+});
+
+test("a shared session has send_file, and answers fileInfo from its project folder", async () => {
+	assert.equal(h.tools.get("send_file")?.parameters.required[0], "path");
+	const cwd = h.ctx.cwd;
+	h.ctx.cwd = dir;
+	try {
+		writeFileSync(join(dir, "note.txt"), "hello");
+		const info = await call("fileInfo", { path: "note.txt" });
+		assert.deepEqual([info.name, info.size, info.outside], ["note.txt", 5, false]);
+		assert.equal(Buffer.from((await call("fileChunk", { ...info, offset: 0 })).data, "base64").toString(), "hello");
+	} finally {
+		h.ctx.cwd = cwd;
+	}
 });

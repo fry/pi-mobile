@@ -21,6 +21,7 @@ import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@e
 import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { apnsKeyProblem } from "./apns.ts";
 import { Bridge } from "./bridge.ts";
+import { SEND_FILE, sendFileTool } from "./files.ts";
 import { registerForms } from "./forms.ts";
 import { registerHerdrBlocked } from "./herdr.ts";
 import { LOOPBACK_LABEL } from "./expose.ts";
@@ -120,8 +121,22 @@ export default function piMobile(pi: ExtensionAPI): void {
 		ctx.ui.setStatus("remote", t.fg("success", "/remote") + viewers(t, s.clients));
 	};
 
+	// pi gets `send_file` once the session is shared, so sessions without a phone don't carry the tool.
+	let fileTool = false;
+	const offerFileTool = () => {
+		if (fileTool || pi.getAllTools().some((t) => t.name === SEND_FILE)) return;
+		fileTool = true;
+		pi.registerTool(
+			sendFileTool(() => {
+				const s = bridge?.linkState;
+				return s?.kind === "linked" ? s.clients.count : 0;
+			}),
+		);
+	};
+
 	const start = (c: ExtensionContext) => {
 		if (bridge) return bridge;
+		offerFileTool();
 		let lastError = "";
 		const b = new Bridge(pi, c, loadConfig, linkSecret());
 		b.voice = voice;

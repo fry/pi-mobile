@@ -310,6 +310,8 @@ details.msg.custom > .md { padding: 0 12px 10px; overflow-wrap: anywhere; }
 .md pre, pre.out { font-family: var(--mono); font-size: 13px; line-height: 1.5; background: var(--code-bg); border: 1px solid var(--border); padding: 12px 14px; border-radius: var(--r-m); overflow-x: auto; margin: 0 0 10px; white-space: pre; tab-size: 4; }
 .md pre code { background: none; border: 0; padding: 0; font-size: inherit; }
 .md a { color: var(--accent-ink); text-decoration-thickness: 1px; text-underline-offset: 2px; }
+.md .file-link { overflow-wrap: anywhere; }
+.md .file-link code { color: inherit; text-decoration: inherit; }
 .md strong { font-weight: 650; }
 .md table { border-collapse: separate; border-spacing: 0; font-size: 14px; margin: 0 0 10px; display: block; overflow-x: auto; border: 1px solid var(--border); border-radius: var(--r-m); width: max-content; max-width: 100%; }
 .md th, .md td { padding: 8px 12px; text-align: left; border-bottom: 1px solid var(--border); }
@@ -353,6 +355,9 @@ details.thinking .loading { display: flex; align-items: center; gap: 8px; margin
 .tool details.args > summary { font-size: 12px; font-weight: 600; color: var(--muted); cursor: pointer; margin-top: 8px; list-style: none; }
 .tool details.args > summary::-webkit-details-marker { display: none; }
 .tool .more { display: inline-flex; margin-top: 8px; font-size: 13px; font-weight: 600; color: var(--accent-ink); min-height: 32px; align-items: center; }
+.tool .file-open { gap: 6px; min-height: 44px; margin: 0; max-width: 100%; }
+.tool .file-open span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tool .result .group { margin-top: 4px; }
 .tool.msg { margin-bottom: 4px; }
 pre.diff { padding: 8px 0; }
 pre.diff span { display: block; padding: 0 14px; }
@@ -531,6 +536,20 @@ textarea#input::placeholder { color: var(--muted); white-space: nowrap; overflow
 .btn { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; min-height: 50px; margin-top: 16px; border-radius: var(--r-m); background: var(--panel-2); font-size: 16px; font-weight: 650; }
 .btn.primary { background: var(--accent); color: var(--accent-text); }
 .btn + .btn { margin-top: 8px; }
+a.btn { text-decoration: none; }
+
+/* A file on the computer (files.js): the preview scrolls in itself, the action under it stays in view. */
+.file-where { overflow-wrap: anywhere; }
+.file-error { display: flex; align-items: flex-start; gap: 8px; margin: 10px 4px 0; font-size: 15px; color: var(--err); }
+.file-error .i { flex: none; margin-top: 2px; }
+.file-bar { display: block; width: 100%; height: 6px; margin-top: 12px; appearance: none; -webkit-appearance: none; border: 0; border-radius: 999px; overflow: hidden; background: var(--fill-2); }
+.file-bar::-webkit-progress-bar { background: var(--fill-2); }
+.file-bar::-webkit-progress-value { background: var(--accent); }
+.file-bar::-moz-progress-bar { background: var(--accent); }
+.file-image { display: flex; justify-content: center; background: var(--panel-2); border-radius: var(--r-m); padding: 8px; }
+.file-image img { max-width: 100%; max-height: 52dvh; object-fit: contain; border-radius: var(--r-s); }
+.file-text { max-height: 52dvh; overflow: auto; margin: 0; }
+.file-md { background: var(--panel-2); border-radius: var(--r-m); padding: 12px 14px; overflow-wrap: anywhere; }
 .linkbox { margin-top: 8px; font-family: var(--mono); font-size: 13px; line-height: 1.45; padding: 12px 14px; border-radius: var(--r-m); background: var(--code-bg); border: 1px solid var(--border); word-break: break-all; color: var(--text-2); }
 
 /* ── session list: a drawer on a phone, a sidebar from 900 px ────────────────────────────── */
@@ -605,6 +624,9 @@ textarea#input::placeholder { color: var(--muted); white-space: nowrap; overflow
 	body.paired .side { border-right: 1px solid CanvasText; }
 	.primary, .chips button[aria-pressed="true"], .seg button[aria-pressed="true"] { border-width: 3px; }
 	.prompt .qopt, .prompt .qrow, .prompt .qmark { border: 1px solid CanvasText; }
+	.file-bar { border: 1px solid CanvasText; forced-color-adjust: none; background: Canvas; }
+	.file-bar::-webkit-progress-bar { background: Canvas; }
+	.file-bar::-webkit-progress-value { background: Highlight; }
 	.prompt .qopt[aria-pressed="true"] { border: 3px solid Highlight; }
 	.prompt .qopt[aria-pressed="true"] .qmark { background: Highlight; }
 	.dot, .badge, .nav-badge { forced-color-adjust: none; }

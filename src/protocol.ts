@@ -1,6 +1,8 @@
 // Wire shapes shared by the bridge (inside each pi), the hub, and web/app.js, plus the
 // normalization of pi session messages into compact transcript items for a phone.
 
+import { type FileCard, fileCard, SEND_FILE } from "./files.ts";
+
 export const PROTOCOL = 1;
 
 export type Status = "idle" | "working" | "waiting";
@@ -40,7 +42,7 @@ export type Block =
 export type Item =
 	| { k: "user"; id: string; text: string; images: number; ts: number }
 	| { k: "assistant"; id: string; blocks: Block[]; model?: string; stop?: string; error?: string; ts: number }
-	| { k: "tool"; id: string; name: string; output: string; isError: boolean; truncated: boolean; diff?: string; images?: number; ts: number }
+	| { k: "tool"; id: string; name: string; output: string; isError: boolean; truncated: boolean; diff?: string; images?: number; file?: FileCard; ts: number }
 	| { k: "bash"; id: string; command: string; output: string; exitCode?: number; ts: number }
 	| { k: "custom"; id: string; customType: string; text: string; ts: number }
 	| { k: "summary"; id: string; kind: "compaction" | "branch"; text: string; ts: number };
@@ -215,6 +217,7 @@ export function messageToItem(message: AnyMessage, id: string): Item | undefined
 			const out = clip(contentText(message.content), TOOL_OUTPUT_LIMIT);
 			const diff = typeof message.details?.diff === "string" ? clip(message.details.diff, TOOL_OUTPUT_LIMIT * 2).text : undefined;
 			const images = imageCount(message.content);
+			const file = message.toolName === SEND_FILE && !message.isError ? fileCard(message.details) : undefined;
 			return {
 				k: "tool",
 				id: message.toolCallId,
@@ -224,6 +227,7 @@ export function messageToItem(message: AnyMessage, id: string): Item | undefined
 				truncated: out.truncated,
 				...(diff ? { diff } : {}),
 				...(images ? { images } : {}),
+				...(file ? { file } : {}),
 				ts,
 			};
 		}

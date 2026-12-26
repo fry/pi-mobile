@@ -8,10 +8,12 @@
 	const DEVICE_KEY = "pi-mobile-device"; // the single pairing before several machines; kept for the primary
 	const STALL_MS = 40_000; // the hub pings every 15 s; mobile browsers freeze sockets silently
 
+	const FILE_REQUESTS = 3; // chunks of a file on their way at once
+
 	class Unauthorized extends Error {}
 
 	/**
-	 * deps: { seal(key, value), open(key, sealed), openAsync?(key, sealed), compress?, unb64u, fetch, storage: { get, set }, origin,
+	 * deps: { seal(key, value), open(key, sealed), openAsync?(key, sealed), openBytes?(key, bytes), compress?, unb64u, fetch, storage: { get, set }, origin,
 	 *         onHello(id, ev), onEvent(id, ev), onState(id), onRevoked(id, reason) }
 	 * Machine entries: { id, machine, name, origin, d, k, primary?, added, lastSeen }. `id` is this phone's
 	 * own handle and never changes; `machine` is the computer's id (from its hub). The primary machine
@@ -102,6 +104,69 @@
 			const out = await openX(key, body.b);
 			if (out.e !== undefined) throw new Error(out.e);
 			return out.r;
+		}
+
+		/** One chunk of a file (`/api/file`): the bytes at `offset`, sealed as one binary frame. */
+		async function fileChunk(id, agent, info, offset, signal) {
+			const mc = byId(id);
+			if (!mc) throw new Error("that computer is no longer in your list");
+			const key = deps.unb64u(mc.k);
+			const r = actionKey();
+			const p = { path: info.path, size: info.size, mtime: info.mtime, offset };
+			const res = await deps.fetch(`${originOf(mc)}/api/file`, {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ d: mc.d, b: deps.seal(key, { t: Date.now(), agent, r, p }) }),
+				signal,
+			});
+			if (res.status === 401) {
+				revoked(id, "This phone was removed from that computer");
+				throw new Unauthorized("this device is no longer paired");
+			}
+			if (!res.ok) throw new Error(`HTTP ${res.status}`);
+			const { head, data } = openFrame(deps.openBytes(key, new Uint8Array(await res.arrayBuffer())));
+			// The reply names its request: nothing in between can pass off one chunk as another.
+			if (head.r !== r || head.offset !== offset) throw new Error("the file didn't arrive intact");
+			if (head.e !== undefined) throw new Error(head.e);
+			return data;
+		}
+
+		/**
+		 * A whole file as its chunks in order, a few requests at a time (a tunnel's round trips would
+		 * otherwise set the pace). `info` is the session's `fileInfo`.
+		 */
+		async function file(agent, info, { signal, onProgress } = {}) {
+			const id = agentMachine.get(agent);
+			if (!id) throw new Error("that pi session is no longer connected");
+			if (conn(id).state === "offline") throw new Error(`${byId(id)?.name || "That computer"} is offline`);
+			const count = Math.ceil(info.size / info.chunk);
+			const parts = new Array(count);
+			let next = 0;
+			let got = 0;
+			const stop = new AbortController();
+			const quit = () => stop.abort();
+			if (signal?.aborted) quit();
+			signal?.addEventListener("abort", quit);
+			const worker = async () => {
+				while (next < count) {
+					const i = next++;
+					const want = Math.min(info.chunk, info.size - i * info.chunk);
+					const data = await fileChunk(id, agent, info, i * info.chunk, stop.signal);
+					if (data.length !== want) throw new Error("the file didn't arrive intact");
+					parts[i] = data;
+					got += data.length;
+					onProgress?.(got);
+				}
+			};
+			try {
+				await Promise.all(Array.from({ length: Math.min(FILE_REQUESTS, count) }, worker));
+			} catch (e) {
+				quit(); // the other requests of a file that failed
+				throw e;
+			} finally {
+				signal?.removeEventListener("abort", quit);
+			}
+			return parts;
 		}
 
 		function machineOf(agent) {
@@ -339,6 +404,7 @@
 			rpc,
 			rpcTo,
 			call,
+			file,
 			machineOf,
 			adopt,
 			agentsOf,
@@ -394,6 +460,12 @@
 		return JSON.parse(text);
 	}
 
-	const api = { createFleet, Unauthorized, pairingLink, parsePlain };
+	/** A binary reply (src/crypto.ts `sealFrame`): the length of its head, the head as JSON, then the data. */
+	function openFrame(bytes) {
+		const n = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(0);
+		return { head: JSON.parse(new TextDecoder().decode(bytes.subarray(4, 4 + n))), data: bytes.subarray(4 + n) };
+	}
+
+	const api = { createFleet, Unauthorized, pairingLink, parsePlain, openFrame };
 	globalThis.PiFleet = api;
 })();

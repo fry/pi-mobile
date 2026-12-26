@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 import { codeOnDisk, LOADED_CODE } from "./build.ts";
 import { Channel } from "./channel.ts";
-import { b64u, open, randomId, randomKey, ReplayGuard, seal, sealCompressed, unb64u } from "./crypto.ts";
+import { b64u, open, randomId, randomKey, ReplayGuard, seal, sealCompressed, sealFrame, unb64u } from "./crypto.ts";
 import { type Endpoint, LOOPBACK_LABEL, type ServeResult } from "./expose.ts";
 import { type AgentEvent, type AgentInfo, type HubEvent, PROTOCOL, sessionTitle } from "./protocol.ts";
 import {
@@ -624,6 +624,7 @@ export class Hub {
 		}
 		if (url.pathname === "/api/pair" && req.method === "POST") return this.pair(req, res);
 		if (url.pathname === "/api/rpc" && req.method === "POST") return this.rpc(req, res);
+		if (url.pathname === "/api/file" && req.method === "POST") return this.file(req, res);
 		if (url.pathname === "/api/stream" && req.method === "GET") return this.stream(url, req, res);
 		if (req.method === "GET" || req.method === "HEAD") return this.serveStatic(url.pathname, req, res);
 		send(res, 404, { error: "not found" });
@@ -711,6 +712,31 @@ export class Hub {
 		}
 	}
 
+	/**
+	 * One chunk of a file: the sealed request is `{ t, agent, r, p }`, `p` as src/files.ts `fileChunk` takes it.
+	 * The reply is a binary frame (crypto.ts `sealFrame`) that repeats `r` and the offset, so nothing between the
+	 * phone and this computer can swap two chunks; an error is a frame with `e`.
+	 */
+	private async file(req: IncomingMessage, res: ServerResponse): Promise<void> {
+		const body = await readJson(req);
+		const auth = this.authenticate(body?.d, body?.b);
+		if (!auth) return send(res, 401, { error: "unauthorized" });
+		const { agent, r, p } = auth.value as { agent?: string; r?: string; p?: { offset?: number } };
+		const head: Record<string, unknown> = { r: String(r ?? ""), offset: Number(p?.offset) || 0 };
+		let data: Buffer | undefined;
+		try {
+			const conn = this.agents.get(String(agent));
+			if (!conn) throw new Error("that pi session is no longer connected");
+			const out = await conn.ch.request<{ data?: string }>("fileChunk", p ?? {}, 60_000);
+			data = Buffer.from(String(out?.data ?? ""), "base64");
+		} catch (e: any) {
+			head.e = String(e?.message ?? e);
+		}
+		const frame = sealFrame(unb64u(auth.device.key), head, data);
+		res.writeHead(200, { "content-type": "application/octet-stream", "cache-control": "no-store", "content-length": String(frame.length) });
+		res.end(frame);
+	}
+
 	private async deviceCall(device: Device, m: string, p: any): Promise<unknown> {
 		switch (m) {
 			case "hub":
@@ -723,7 +749,8 @@ export class Hub {
 					// `gzip`: replies and stream batches are compressed for clients that send `z: 1`.
 				// `focusCall`: an `agent` call may carry `focus` (the stream's client id) to focus that session first.
 				// `pins`: folders and conversations pinned on this computer (`pins` below, the `pin` call, the `pins` event).
-				features: ["voice", "voiceSession", "speak", "voices", "learn", "machines", "gzip", "focusCall", "leanSnapshot", "pins"],
+				// `files`: sessions answer `fileInfo`, and `/api/file` sends a file's bytes (`file` below).
+				features: ["voice", "voiceSession", "speak", "voices", "learn", "machines", "gzip", "focusCall", "leanSnapshot", "pins", "files"],
 					seq: this.seq,
 					agents: [...this.agents.values()].map((a) => a.info),
 					device: publicDevice(device),

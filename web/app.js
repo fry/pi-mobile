@@ -59,11 +59,13 @@
 	}
 	/** `open` for replies a computer may have gzipped (requests ask with `z: 1`): JSON never starts with 0x1f 0x8b. */
 	async function openAsync(key, sealed) {
-		const raw = unb64u(sealed);
+		return window.PiFleet.parsePlain(openBytes(key, unb64u(sealed)));
+	}
+	function openBytes(key, raw) {
 		const n = nacl.secretbox.nonceLength;
 		const plain = nacl.secretbox.open(raw.subarray(n), raw.subarray(0, n), key);
 		if (!plain) throw new Error("could not decrypt (wrong key?)");
-		return window.PiFleet.parsePlain(plain);
+		return plain;
 	}
 
 	// ── state ──────────────────────────────────────────────────────────────────────
@@ -105,6 +107,7 @@
 		seal,
 		open,
 		openAsync,
+		openBytes,
 		compress: typeof DecompressionStream === "function",
 		unb64u,
 		fetch: (...a) => fetch(...a),
@@ -717,6 +720,7 @@
 
 	// How a tool call reads in the transcript: an icon and a verb (present while it runs), then its target.
 	const TOOL_LOOK = [
+		[/^send_file$/, "share", "Sent", "Sending"],
 		[/^read$/, "file", "Read", "Reading"],
 		[/^(write)$/, "pencil", "Wrote", "Writing"],
 		[/edit|patch/, "pencil", "Edited", "Editing"],
@@ -771,6 +775,14 @@
 			more.append(el("summary", "", "Arguments"), scrollBox(el("pre", "out", args)));
 			body.appendChild(more);
 		}
+		if (canOpenFiles())
+			for (const path of FC.toolPaths(name, title)) {
+				const open = el("button", "more file-open");
+				open.type = "button";
+				open.dataset.file = path;
+				open.append(icon("file", "sm"), el("span", "", `Open ${path.split("/").pop()}`));
+				body.appendChild(open);
+			}
 		d.append(s, body);
 		return d;
 	}
@@ -780,7 +792,19 @@
 		const body = card.querySelector(".tbody");
 		body.querySelectorAll(".result").forEach((n) => n.remove());
 		const box = el("div", "result");
-		if (item.diff) {
+		if (item.file) {
+			// A file pi sent (`send_file`): the card is the message, so it shows without opening the step.
+			box.dataset.show = "1";
+			card.open = true;
+			row(group(box), {
+				lead: "file",
+				title: item.file.name,
+				sub: `${FC.typeText(item.file.name)} · ${FC.sizeText(item.file.size)}`,
+				trail: icon("chev-right", "trail"),
+				cls: "file-card",
+				label: `Open ${item.file.name}, ${FC.sizeText(item.file.size)}`,
+			}).dataset.file = item.file.path;
+		} else if (item.diff) {
 			box.appendChild(el("div", "label", "Changes"));
 			box.appendChild(diffNode(item.diff));
 		} else {
@@ -972,6 +996,7 @@
 			if (result) {
 				card.querySelectorAll(".result").forEach((n) => n.remove());
 				card.querySelector(".tbody").appendChild(result);
+				if (result.dataset.show) card.open = true;
 			}
 			res.remove();
 		}
@@ -1055,23 +1080,56 @@
 		} else $("transcript").appendChild(node);
 	}
 
+	// ── files on the computer ─────────────────────────────────────────────────────
+	// Paths in the transcript open the file sheet (files.js). The computer resolves a path only when it is tapped.
+	const FC = window.PiFilesCore;
+	const canOpenFiles = () => fleet.can(fleet.machineOf(S.current), "files");
+	/** Whether the Markdown being rendered links its paths; set by `mdNode` for one call. */
+	let linkFiles = false;
+	const fileLink = (path, html) => `<a class="file-link" role="button" href="#" data-file="${esc(path)}">${html}</a>`;
+	function openTappedFile(e) {
+		const t = e.target.closest?.("[data-file]");
+		if (!t || (e.type === "keydown" && (e.key !== " " || !t.matches("a")))) return;
+		e.preventDefault();
+		window.PiFiles.openFile(t.dataset.file);
+	}
+
 	// Minimal, escape-first Markdown: fenced code, headings, lists, quotes, tables, inline code/bold/italic/links.
-	function mdNode(text) {
+	function mdNode(text, files = true) {
 		const div = el("div", "md");
+		linkFiles = files && canOpenFiles();
 		div.innerHTML = md(String(text || ""));
+		linkFiles = false;
 		for (const p of div.querySelectorAll("pre, table")) p.tabIndex = 0;
 		return div;
 	}
 	function inline(s) {
 		const codes = [];
+		// The marks below stand for pieces set aside; none may come in with the text.
+		s = s.replace(/[\u0000\u0001]/g, "");
 		s = s.replace(/`([^`\n]+)`/g, (_, c) => `\u0000${codes.push(c) - 1}\u0000`);
+		// Links to files, and paths in prose, are set aside like code: their names may hold Markdown characters.
+		const links = [];
+		if (linkFiles) {
+			const aside = (path, label) => `\u0001${links.push([path, label]) - 1}\u0001`;
+			s = s.replace(/!?\[([^\]\n]*)\]\((<[^>\n]+>|[^\s()]+(?:\([^\s()]*\)[^\s()]*)*)\)/g, (all, label, href) => {
+				const path = FC.linkPath(href);
+				return path ? aside(path, label || path.split("/").pop()) : all;
+			});
+			s = FC.linkProse(s, (path) => aside(path, path));
+		}
 		s = esc(s)
 			.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
 			.replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,;:!?]|$)/g, "$1<em>$2</em>")
 			.replace(/(^|[\s(])_([^_\n]+)_(?=[\s).,;:!?]|$)/g, "$1<em>$2</em>")
 			.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
 			.replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2" target="_blank" rel="noopener noreferrer">$2</a>');
-		return s.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${esc(codes[+i])}</code>`);
+		const code = (t) => t.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${esc(codes[+i])}</code>`);
+		s = s.replace(/\u0001(\d+)\u0001/g, (_, i) => fileLink(links[+i][0], code(esc(links[+i][1]))));
+		return s.replace(/\u0000(\d+)\u0000/g, (_, i) => {
+			const c = `<code>${esc(codes[+i])}</code>`;
+			return linkFiles && FC.isPath(codes[+i]) ? fileLink(codes[+i], c) : c;
+		});
 	}
 	function md(src) {
 		const out = [];
@@ -3428,6 +3486,7 @@
 				if (JSON.stringify([S.push.native, S.consent]) !== before && !$("sheet").hidden && $("sheetTitle")?.textContent === title) menuSheet();
 			});
 		};
+		for (const type of ["click", "keydown"]) $("scroller").addEventListener(type, openTappedFile);
 		$("olderBtn").onclick = loadOlder;
 		$("jumpBtn").onclick = () => scrollToBottom(true);
 		$("scroller").addEventListener("scroll", () => {
@@ -3622,8 +3681,12 @@
 		sendText,
 		images: composerImages,
 		clearAttachments,
-		mdNode,
+		// Drafts and file previews: their paths are text, not links.
+		mdNode: (text) => mdNode(text, false),
 		openSheet,
+		onSheetGone: (f) => (sheetGone = f),
+		callNative,
+		fileBytes: (agent, info, opts) => fleet.file(agent, info, opts),
 		sessionsSheet,
 		loadCurrent,
 		statusLine,
